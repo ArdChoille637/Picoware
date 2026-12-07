@@ -298,6 +298,23 @@
         "version": "1.0"
     },
     {
+        "title": "Pedal Workshop",
+        "description": "Workbench companion for guitar pedal builders: parts stock, projects with parts lists, what you can build now, and shopping lists. Reads values however they are written (4k7 = 4.7k). Syncs with the Pedal Workshop Mac app.",
+        "file_structure": [
+            "picoware/apps_unfrozen/PedalWorkshop.py",
+            "picoware/apps_unfrozen/pworks/__init__.py",
+            "picoware/apps_unfrozen/pworks/app.py",
+            "picoware/apps_unfrozen/pworks/blades.py",
+            "picoware/apps_unfrozen/pworks/sample.txt",
+            "picoware/apps_unfrozen/pworks/scr_form.py",
+            "picoware/apps_unfrozen/pworks/scr_list.py",
+            "picoware/apps_unfrozen/pworks/stock.py",
+            "picoware/apps_unfrozen/pworks/store.py",
+            "picoware/apps_unfrozen/pworks/ui.py"
+        ],
+        "version": "1.0"
+    },
+    {
         "title": "SongPad",
         "description": "Songwriting notebook for the PicoCalc: lyrics with chords, chord charts with transpose, guitar/bass/drum tab, chord shapes, metronome, tuning notes and set lists. Autosaves to the SD card and keeps a history of each song.",
         "file_structure": [
