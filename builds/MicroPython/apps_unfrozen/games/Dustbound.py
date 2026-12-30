@@ -56,6 +56,21 @@ def start(view_manager) -> bool:
     global _app
     _unload()
     _package()
+    try:                                # the game's modules keep no line numbers: about 5 KB of heap.
+        from micropython import opt_level   # (Put back below: other apps keep theirs.)
+        lv = opt_level()
+        opt_level(3)
+    except Exception:                   # (a desktop Python)
+        opt_level = None
+    try:
+        return _start(view_manager)
+    finally:
+        if opt_level:
+            opt_level(lv)
+
+
+def _start(view_manager) -> bool:
+    global _app
     try:
         from dbound import blackbox
         blackbox.begin(view_manager.storage)
@@ -93,13 +108,18 @@ def run(view_manager) -> None:
 def stop(view_manager) -> None:
     global _app
     from gc import collect
+    bb = None
     if _app is not None:
         try:
+            from dbound import blackbox as bb
             _app.stop()
-            from dbound import blackbox
-            blackbox.line("exit")
+            bb.line("exit")
         except Exception:
             pass
     _app = None
     _unload()
     collect()
+    try:                            # the heap once the game is gone: the next launch's
+        bb.mark("unloaded")         # "== start" line should find as much (ROADMAP G7)
+    except Exception:
+        pass
