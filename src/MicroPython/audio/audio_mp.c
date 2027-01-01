@@ -207,6 +207,21 @@ mp_obj_t audio_mp_seek(mp_obj_t self_in, mp_obj_t target_sample)
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(audio_mp_seek_obj, audio_mp_seek);
 
+mp_obj_t audio_mp_deinit(mp_obj_t self_in)
+{
+    audio_mp_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (!self->initialized)
+    {
+        mp_raise_TypeError(MP_ERROR_TEXT("Audio not initialized"));
+    }
+    self->initialized = false;
+    audio_stop_stream();
+    audio_stop();
+    audio_deinit();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(audio_mp_deinit_obj, audio_mp_deinit);
+
 void audio_info_mp_print(const mp_print_t *print, mp_obj_t self_in, mp_print_kind_t kind)
 {
     (void)kind;
@@ -258,8 +273,10 @@ void audio_info_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination)
             break;
         case MP_QSTR___del__:
             destination[0] = MP_OBJ_FROM_PTR(&audio_info_mp_del_obj);
+            destination[1] = self_in;
             break;
         default:
+            destination[1] = MP_OBJ_SENTINEL;
             return;
         }
     }
@@ -285,6 +302,7 @@ static const mp_rom_map_elem_t audio_mp_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_set_volume), MP_ROM_PTR(&audio_mp_set_volume_obj)},
     {MP_ROM_QSTR(MP_QSTR_stop), MP_ROM_PTR(&audio_mp_stop_obj)},
     {MP_ROM_QSTR(MP_QSTR_seek), MP_ROM_PTR(&audio_mp_seek_obj)},
+    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&audio_mp_deinit_obj)},
     // octave 3
     {MP_ROM_QSTR(MP_QSTR_PITCH_C3), MP_ROM_INT(PITCH_C3)},
     {MP_ROM_QSTR(MP_QSTR_PITCH_CS3), MP_ROM_INT(PITCH_CS3)},
@@ -410,6 +428,7 @@ void audio_note_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination)
             break;
         case MP_QSTR___del__:
             destination[0] = MP_OBJ_FROM_PTR(&audio_note_mp_del_obj);
+            destination[1] = self_in;
             break;
         default:
             destination[1] = MP_OBJ_SENTINEL;
@@ -577,6 +596,7 @@ void audio_song_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination)
             break;
         case MP_QSTR___del__:
             destination[0] = MP_OBJ_FROM_PTR(&audio_song_mp_del_obj);
+            destination[1] = self_in;
             break;
         default:
             destination[1] = MP_OBJ_SENTINEL;

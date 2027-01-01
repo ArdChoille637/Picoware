@@ -108,6 +108,9 @@ rm -rf "$micropython_dir"/modules/PicoGTA
 # remove input module if it exists
 rm -rf "$micropython_dir"/modules/input
 
+# remove micropython module if it exists
+rm -rf "$micropython_dir"/modules/micropython
+
 # Clean previous builds
 echo "Cleaning previous builds..."
 cd "$micropython_dir"
@@ -216,13 +219,16 @@ cp -r "$picoware_dir"/src/MicroPython/PicoGTA "$micropython_dir"/modules/PicoGTA
 # copy input module
 cp -r "$picoware_dir"/src/MicroPython/input "$micropython_dir"/modules/input
 
+# copy micropython module
+cp -r "$picoware_dir"/src/MicroPython/micropython "$micropython_dir"/modules/micropython
+
 echo "Starting PicoCalc build process..."
 
 # move to the micropython rp2 port directory
 cd "$micropython_dir"
 
 # PicoCalc - Pico W
-CMAKE_ARGS="-DPICOWARE_ENABLE_GHOULS=OFF"
+CMAKE_ARGS="-DPICOWARE_ENABLE_GHOULS=OFF -DPICOWARE_ENABLE_C=OFF"
 export CMAKE_ARGS
 make -j BOARD=RPI_PICO_W USER_C_MODULES="$micropython_dir"/modules/PicoCalc/picoware_modules.cmake MICROPY_HW_FLASH_STORAGE_BYTES=4096 CFLAGS_EXTRA="-DPICOCALC -DMICROPY_PY_FRAMEBUF=0 -DMICROPY_PY_UCTYPES=0 -DMICROPY_PY_HEAPQ=0 -DMICROPY_PY_ASYNCIO=0 -DMICROPY_PY_BLUETOOTH_USE_SYNC_EVENTS=1 -DMICROPY_PY_BLUETOOTH_ENABLE_PAIRING_BONDING=1"
 cp "$micropython_dir"/build-RPI_PICO_W/firmware.uf2 "$picoware_dir"/builds/MicroPython/Picoware-PicoCalcPicoW.uf2

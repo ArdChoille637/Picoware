@@ -7,13 +7,14 @@
 #include "pico-game-engine/engine/level.hpp"
 #include "road.hpp"
 
-class Landscape
+class PicoGTALandscape
 {
 public:
     static constexpr float BLOCK_CENTER = 42.0f;
     static constexpr float BLOCK_REACH = 40.0f;
     static constexpr float BUILDING_REACH = 8.0f;
-    static constexpr float CAR_RADIUS = 0.72f;
+    static constexpr float CAR_RADIUS = 1.10f;
+    static constexpr float WALKER_RADIUS = 0.72f;
     static constexpr float CHUNK_LAG = 12.0f;
 #ifndef PICO_GTA_CITY_FIELD_OF_VIEW
     static constexpr float CITY_FIELD_OF_VIEW = 480.0f; // current maximum field of view
@@ -55,14 +56,18 @@ public:
         ROAD_SCENERY_KEYS = 4,
         MAX_ROAD_SCENERY_ITEMS =
                 2 *
-            (2 * Map::ROAD_GRID_LIMIT + 1) *
-            (2 * Map::ROAD_GRID_LIMIT) * Road::HILL_PARTS *
+            (2 * PicoGTAMap::ROAD_GRID_LIMIT + 1) *
+            (2 * PicoGTAMap::ROAD_GRID_LIMIT) * PicoGTARoad::HILL_PARTS *
             ROAD_SCENERY_KEYS
     };
 
-    Landscape();
+    static constexpr int BLOCK_SLOTS = 20;
+    PicoGTALandscape();
+    bool mapBuilding(int col, int row, int slot, PicoGTABuildingSpecRAM &spec) const;
 
     void beginRender();
+    void drawFlatRoads(Draw *draw, Game *game, const Camera &camera,
+                       PicoGTARoad::HillShadowCallback hillShadows, void *context);
     void drawSupportingHill(const Entity &actor, Draw *draw, Game *game);
     void applyRoadElevation(Entity *entity) const;
     bool blocked(float x, float z, bool isCar,
@@ -70,7 +75,7 @@ public:
     void buildAround(float centerX, float centerZ);
     bool create(Level *level);
     bool crossesBuilding(float x0, float z0, float x1, float z1) const;
-    const Building *getBuilding(int index) const;
+    const PicoGTABuilding *getBuilding(int index) const;
     int getBuildingCount() const { return buildingCount; }
     float groundHeightAt(float x, float z) const;
     bool hasGeometryError() const { return geometryError; }
@@ -78,17 +83,16 @@ public:
     float roadGradeAt(float x, float z, float directionX, float directionZ) const;
     void release();
     bool sampleRoad(int axis, int line, float along, float lateralOffset,
-                    RoadLocation &out) const;
+                    PicoGTARoadLocation &out) const;
     void update(const Entity *player);
 
 private:
+    bool makeBuildingSpec(int col, int row, int index, float x, float z, PicoGTABuildingSpecRAM &spec) const;
     void addBlock(int col, int row, float blockX, float blockZ,
                   float centerX, float centerZ);
     void addBlocks(float centerX, float centerZ);
     int maximumBuildingSlotsInView(float halfExtent) const;
-    void addBuilding(const BuildingSpecRAM &spec);
-    static void buildingCallback(int index, Draw *draw, Game *game,
-                                 const Camera &camera, void *context);
+    void addBuilding(const PicoGTABuildingSpecRAM &spec);
     static void sceneryCallback(int index, Draw *draw, Game *game,
                                 const Camera &camera, void *context);
     bool groundBlocksSightline(const Camera &camera, const Vector &position) const;
@@ -99,12 +103,13 @@ private:
     uint8_t activeHillParts[HILL_MASK_BYTES] = {};
     uint8_t pendingHillParts[HILL_MASK_BYTES] = {};
     void fillCity(float centerX, float centerZ);
-    bool loadBuildingSpec(uint16_t index, BuildingSpecRAM &out) const;
-    bool storeBuildingSpec(uint16_t index, const BuildingSpecRAM &spec);
+    bool loadBuildingSpec(uint16_t index, PicoGTABuildingSpecRAM &out) const;
+    bool storeBuildingSpec(uint16_t index, const PicoGTABuildingSpecRAM &spec);
 
+    bool flatRoadsDrawn = false;
     float anchorX;
     float anchorZ;
-    const float blockSlots[20][2] = {
+    const float blockSlots[BLOCK_SLOTS][2] = {
         {-28.5f, -28.5f},
         {-28.5f, -9.5f},
         {-28.5f, 9.5f},
@@ -143,16 +148,30 @@ private:
     int roadSceneryCount = 0;
     int roadSceneryCapacity = 0;
     uint16_t *roadSceneryRefs = nullptr;
-    Building *buildings = nullptr; // heap array, allocated in create
+    PicoGTABuilding *buildings = nullptr; // heap array, allocated in create
     int buildingSpecCount;
 #ifdef PICO_GTA_HAS_PSRAM
-    BuildingSpecPSRAM psramBuildingSpecs;
+    PicoGTABuildingSpecPSRAM psramBuildingSpecs;
 #else
-    BuildingSpecRAM *buildingSpecs = nullptr;
+    PicoGTABuildingSpecRAM *buildingSpecs = nullptr;
 #endif
-    BuildingModels buildingModels;
+    PicoGTABuildingModels buildingModels;
     bool geometryError;
     Level *level;
-    Map map;
-    Road road;
+    PicoGTAMap map;
+    PicoGTARoad road;
+
+    struct RoadSceneryBounds
+    {
+        float minX;
+        float maxX;
+        float minZ;
+        float maxZ;
+    };
+
+    bool buildingIntersectsHill(const PicoGTAMap &map, float x, float z,
+                                float width, float depth) const;
+    RoadSceneryBounds getRoadSceneryBounds(int axis, int line, int segment,
+                                           const PicoGTAMap::RoadProfile &profile,
+                                           int part) const;
 };

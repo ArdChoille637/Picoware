@@ -100,11 +100,16 @@ def run(view_manager) -> None:
             from picoware.system.system import System
 
             system = System()
+            d = view_manager.draw
+            d.erase()
+            d.swap()
+            view_manager.__cleanup()
             system.bootloader_mode()
         elif _system_index == 4:
             from picoware.system.system import System
 
             system = System()
+            view_manager.__cleanup()
             system.hard_reset()
         elif _system_index == 5:
             from picoware.gui.choice import Choice
@@ -158,8 +163,7 @@ def run(view_manager) -> None:
                     _system.draw()
                     break
         elif _system_index == 6:
-            inp = view_manager.input_manager
-            inp.reset()
+            view_manager.reset_input()
             view_manager.active = False
 
 

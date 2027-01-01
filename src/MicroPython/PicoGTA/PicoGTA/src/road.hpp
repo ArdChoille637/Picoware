@@ -2,13 +2,14 @@
 
 #include "map.hpp"
 
+class Vector;
 class Camera;
 class Draw;
 class Game;
 class Level;
 class Sprite3D;
 
-struct RoadLocation
+struct PicoGTARoadLocation
 {
     float x = 0.0f;
     float z = 0.0f;
@@ -17,13 +18,18 @@ struct RoadLocation
     float gradeZ = 0.0f;
     float tangentX = 0.0f;
     float tangentZ = 1.0f;
-    Map::RoadSegmentType type = Map::RoadSegmentType::STRAIGHT;
+    PicoGTAMap::RoadSegmentType type = PicoGTAMap::RoadSegmentType::STRAIGHT;
     int8_t bendDirection = 1;
 };
 
-class Road
+class PicoGTARoad
 {
 public:
+    using HillShadowCallback = void (*)(void *, Draw *, const Camera &, const Sprite3D &,
+                                        const Vector &, const Vector &);
+    HillShadowCallback hillShadows = nullptr;
+    void *shadowContext = nullptr;
+
     static constexpr int HILL_PARTS = 4;
     static int worldPartForAxis(int axis, int localPart)
     {
@@ -34,17 +40,17 @@ public:
     bool load(Level *level);
     void release();
     bool isLoaded() const;
-    bool samplePath(const Map &map, int axis, int line, float along,
-                    float lateralOffset, RoadLocation &out) const;
-    bool surfaceAt(const Map &map, float x, float z, RoadLocation &out) const;
-    float gradeAt(const Map &map, float x, float z,
+    bool samplePath(const PicoGTAMap &map, int axis, int line, float along,
+                    float lateralOffset, PicoGTARoadLocation &out) const;
+    bool surfaceAt(const PicoGTAMap &map, float x, float z, PicoGTARoadLocation &out) const;
+    float gradeAt(const PicoGTAMap &map, float x, float z,
                   float directionX, float directionZ) const;
-    void render(const Map &map, Draw *draw, Game *game,
+    void render(const PicoGTAMap &map, Draw *draw, Game *game,
                 const Camera &camera, bool drawShadow) const;
-    void renderSegment(const Map &map, int axis, int line, int segment,
+    void renderSegment(const PicoGTAMap &map, int axis, int line, int segment,
                        Draw *draw, Game *game, const Camera &camera,
                        bool drawShadow) const;
-    void renderSegmentPart(const Map &map, int axis, int line, int segment,
+    void renderSegmentPart(const PicoGTAMap &map, int axis, int line, int segment,
                            int part, Draw *draw, Game *game,
                            const Camera &camera, bool drawShadow) const;
 

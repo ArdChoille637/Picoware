@@ -3,11 +3,11 @@
 
 class PicoGTA;
 
-class Pedestrian : public Entity
+class PicoGTAPedestrian : public Entity
 {
 public:
-    Pedestrian(PicoGTA *city, int index, const char *name, Vector position, uint16_t color);
-    ~Pedestrian() override;
+    PicoGTAPedestrian(PicoGTA *city, int index, const char *name, Vector position, uint16_t color);
+    ~PicoGTAPedestrian() override;
 
     float getDirectionX() const { return direction.x; }
     float getDirectionZ() const { return direction.z; }
@@ -21,10 +21,13 @@ public:
     void cancelSidestep()
     {
         sidestepping = false;
+        sidestepSide = 1;
         sidestepOffset = 0.0f;
     }
     void startSidestep() { sidestepping = true; }
     bool isSidestepping() const { return sidestepping; }
+    int getSidestepSide() const { return sidestepSide; }
+    void setSidestepSide(int side) { sidestepSide = side; }
     void keepOnSidewalk();
     void setSidestepOffset(float offset)
     {
@@ -37,6 +40,11 @@ public:
     {
         end_position.x = x;
         end_position.y = z;
+    }
+    void resetCollisionState()
+    {
+        collisionCooldown = 0;
+        cancelSidestep();
     }
     void setLeg(int newLeg) { leg = newLeg; }
     void setTurnCount(int count) { turnCount = count; }
@@ -59,8 +67,9 @@ private:
     int walk_stop_frames;
     int leg_count;
     int arm_count;
-    bool collision_reversed;
+    int collisionCooldown;
     bool sidestepping;
+    int sidestepSide;
     float sidestepOffset;
     int outfit_id;
     bool pose_walking;
@@ -69,11 +78,4 @@ private:
 
     Sprite3D *unit_model;
     Sprite3D *outfit_texture;
-
-    static Sprite3D *unitModels[2];
-    static Sprite3D *sharedModels[2];
-    static Sprite3D *outfitTextures[7];
-    static const Pedestrian *poseOwners[2];
-    static int modelUsers[2];
-    static int outfitUsers[7];
 };

@@ -17,25 +17,28 @@ Game::Game(
     : name(name),
       levels{nullptr},
       current_level(nullptr),
-      draw(draw),
       input(-1),
-      camera(cameraContext == nullptr ? ENGINE_MEM_NEW Camera() : cameraContext),
       pos(0, 0),
       old_pos(0, 0),
       size(size),
       is_active(false),
       bg_color(bg_color),
       fg_color(fg_color),
+      should_stop(false),
       _start(start),
       _stop(stop),
-      _update(update)
+      _update(update),
+      camera(cameraContext == nullptr ? ENGINE_MEM_NEW Camera() : cameraContext),
+      draw(draw),
+      sound(ENGINE_MEM_NEW Sound())
 {
     for (int i = 0; i < MAX_LEVELS; i++)
     {
         levels[i] = nullptr;
     }
     this->draw = draw;
-    this->draw->setFont();
+    if (this->draw)
+        this->draw->setFont();
 }
 
 Game::~Game()
@@ -52,6 +55,12 @@ Game::~Game()
     {
         ENGINE_MEM_DELETE camera;
         camera = nullptr;
+    }
+    draw = nullptr;
+    if (sound != nullptr)
+    {
+        ENGINE_MEM_DELETE sound;
+        sound = nullptr;
     }
 }
 
@@ -124,7 +133,7 @@ void Game::level_switch(int index)
 
 void Game::render(bool clamp)
 {
-    if (this->current_level == nullptr)
+    if (this->current_level == nullptr || this->should_stop)
     {
         return;
     }
@@ -196,7 +205,8 @@ void Game::stop()
     this->current_level = nullptr;
 
     // Clear the screen.
-    this->draw->fillScreen(bg_color);
+    if (this->draw)
+        this->draw->fillScreen(bg_color);
 }
 
 void Game::update()
@@ -206,6 +216,14 @@ void Game::update()
         ENGINE_LOG_INFO("Game::update called but game is not active or current level is null\n");
         return;
     }
+
+    if (this->should_stop)
+    {
+        return;
+    }
+
+    if (sound)
+        sound->tick();
 
     if (this->_update)
         this->_update();

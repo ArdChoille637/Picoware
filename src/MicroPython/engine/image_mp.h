@@ -23,6 +23,7 @@ extern "C"
         void *context; // Image* in C++
         bool freed;
         mp_obj_t size_obj;
+        bool owned;
     } image_mp_obj_t;
 
     extern const mp_obj_type_t image_mp_type;
@@ -32,6 +33,7 @@ extern "C"
     mp_obj_t image_mp_del(mp_obj_t self_in);
     void image_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination);
     mp_obj_t image_mp_set_size(mp_obj_t self_in, mp_obj_t size_obj);
+    mp_obj_t image_mp_open_storage(size_t n_args, const mp_obj_t *args);
 
 #ifdef __cplusplus
 }

@@ -284,7 +284,8 @@ void GhoulsLevel::render(Game *game, bool clamp)
     (void)clamp;
     Camera *gameCamera = game->getCamera();
     Player *player = ghoulsGame->getPlayer();
-    Vector ss = game->draw->getDisplaySize();
+    Draw *draw = game->getDraw();
+    Vector ss = draw->getDisplaySize();
 
     // Sun position and shadow color
     Time *gt = ghoulsGame->getGameTime();
@@ -330,12 +331,36 @@ void GhoulsLevel::render(Game *game, bool clamp)
         float ndx = player->direction.x / dir_length;
         float ndy = player->direction.y / dir_length;
 
-        gameCamera->position.x = player->position.x - ndx * gameCamera->distance;
-        gameCamera->position.y = player->position.y - ndy * gameCamera->distance;
-        gameCamera->direction.x = ndx;
-        gameCamera->direction.y = ndy;
-        gameCamera->plane.x = player->plane.x;
-        gameCamera->plane.y = player->plane.y;
+        if (!camInit)
+        {
+            camDirX = ndx;
+            camDirY = ndy;
+            camPlaneX = player->plane.x;
+            camPlaneY = player->plane.y;
+            camInit = true;
+        }
+        else
+        {
+            // Ease camera heading toward player direction (0.25/frame)
+            const float dot = camDirX * ndx + camDirY * ndy;
+            const float cross = camDirX * ndy - camDirY * ndx;
+            const float step = atan2f(cross, dot) * 0.25f;
+            const float c = cosf(step);
+            const float s = sinf(step);
+            const float oldDirX = camDirX;
+            const float oldPlaneX = camPlaneX;
+            camDirX = camDirX * c - camDirY * s;
+            camDirY = oldDirX * s + camDirY * c;
+            camPlaneX = camPlaneX * c - camPlaneY * s;
+            camPlaneY = oldPlaneX * s + camPlaneY * c;
+        }
+
+        gameCamera->position.x = player->position.x - camDirX * gameCamera->distance;
+        gameCamera->position.y = player->position.y - camDirY * gameCamera->distance;
+        gameCamera->direction.x = camDirX;
+        gameCamera->direction.y = camDirY;
+        gameCamera->plane.x = camPlaneX;
+        gameCamera->plane.y = camPlaneY;
     }
 
     const Vector camPos = gameCamera->position;
@@ -347,13 +372,13 @@ void GhoulsLevel::render(Game *game, bool clamp)
     // sky
 #if SKY_RENDER_ALLOWED
     if (renderEnv && sky)
-        sky->render(game->draw);
+        sky->render(draw);
 #endif
 
     // ground
 #if GROUND_RENDER_ALLOWED
     if (renderEnv && ground)
-        ground->render(game->draw);
+        ground->render(draw);
 #endif
 
     // build combined render list
@@ -456,14 +481,14 @@ void GhoulsLevel::render(Game *game, bool clamp)
         {
             // House
             houseSprite->setPosition(mapData.housePositions[idx]);
-            render3DSprite(houseSprite, game->draw, camPos, camDir, gameCamera->height);
+            render3DSprite(houseSprite, draw, camPos, camDir, gameCamera->height);
         }
         else if (idx < mapData.houseCount + mapData.treeCount)
         {
             // Tree
             uint8_t ti = idx - mapData.houseCount;
             treeSprite->setPosition(mapData.treePositions[ti]);
-            render3DSprite(treeSprite, game->draw, camPos, camDir, gameCamera->height);
+            render3DSprite(treeSprite, draw, camPos, camDir, gameCamera->height);
         }
         else if (idx < renderEntityOffset)
         {
@@ -474,7 +499,7 @@ void GhoulsLevel::render(Game *game, bool clamp)
             uint8_t wi = idx - renderWallOffset;
             Sprite3D *wallSpr = (wi < mapData.hWallCount) ? wallSprite : vWallSprite;
             wallSpr->setPosition((wi < mapData.hWallCount) ? mapData.hWallPositions[wi] : mapData.vWallPositions[wi - mapData.hWallCount]);
-            render3DSprite(wallSpr, game->draw, camPos, camDir, gameCamera->height);
+            render3DSprite(wallSpr, draw, camPos, camDir, gameCamera->height);
         }
         else
         {
@@ -484,23 +509,23 @@ void GhoulsLevel::render(Game *game, bool clamp)
             if (!ent || !ent->is_active)
                 continue;
 
-            ent->render(game->draw, game);
+            ent->render(draw, game);
 
             if (!ent->is_visible)
                 continue;
 
             if (ent->sprite != nullptr)
-                ent->sprite->render(game->draw, ent->position.x - game->pos.x, ent->position.y - game->pos.y);
+                ent->sprite->render(draw, ent->position.x - game->pos.x, ent->position.y - game->pos.y);
 
             if (ent->has3DSprite())
             {
                 if (gameCamera->perspective == CAMERA_FIRST_PERSON)
                 {
-                    render3DSprite(ent->sprite_3d, game->draw, player->position, player->direction, gameCamera->height);
+                    render3DSprite(ent->sprite_3d, draw, player->position, player->direction, gameCamera->height);
                 }
                 else // CAMERA_THIRD_PERSON
                 {
-                    render3DSprite(ent->sprite_3d, game->draw, camPos, camDir, gameCamera->height);
+                    render3DSprite(ent->sprite_3d, draw, camPos, camDir, gameCamera->height);
                 }
 
                 if (ent->type == ENTITY_ENEMY)
@@ -525,8 +550,8 @@ void GhoulsLevel::render(Game *game, bool clamp)
                     int ty = (int)sy;
                     if (tx < 0)
                         tx = 0;
-                    game->draw->setFont(FONT_SIZE_SMALL);
-                    game->draw->text(tx, ty, healthstr, ENEMY_MINIMAP_COLOR);
+                    draw->setFont(FONT_SIZE_SMALL);
+                    draw->text(tx, ty, healthstr, ENEMY_MINIMAP_COLOR);
                 }
             }
         }

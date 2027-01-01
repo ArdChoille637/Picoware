@@ -22,16 +22,9 @@
 #define ENGINE_MEM_FREE m_free
 
 // delay
-#if defined(DESKTOP)
-#define ENGINE_DELAY_INCLUDE "py/mphal.h"
-#define ENGINE_DELAY_MS(ms) mp_hal_delay_ms(ms)
-#elif defined(CARDPUTER) || defined(ESP32) || defined(CROWPANEL_10_1) || defined(WAVESHARE_2_06) || defined(PANCAKE) || defined(WAVESHARE_C5_3_5) || defined(V8) || defined(POOM) || defined(WAVESHARE_C6_2_06) || defined(PICOCALC_ESP32_P4)
-#define ENGINE_DELAY_INCLUDE "freertos/FreeRTOS.h"
-#define ENGINE_DELAY_MS(ms) vTaskDelay(pdMS_TO_TICKS(ms))
-#else
-#define ENGINE_DELAY_INCLUDE "py/runtime.h"
-#define ENGINE_DELAY_MS(ms) sleep_ms(ms)
-#endif
+#include "../../log/log_time.h"
+#define ENGINE_DELAY_INCLUDE TIME_INCLUDE
+#define ENGINE_DELAY_MS TIME_DELAY_MS
 
 // font
 #if defined(PICOCALC) || defined(PICOCALC_ESP32_P4)
@@ -93,10 +86,15 @@
 #define ENGINE_STORAGE_INCLUDE "../../../sd/storage.h"
 #endif
 #ifdef ENGINE_STORAGE_INCLUDE
-#define ENGINE_STORAGE_READ storage_file_read      // (const char *file_path, void *buffer, size_t buffer_size) -> size_t
-#define ENGINE_STORAGE_WRITE storage_file_write    // (const char *file_path, const void *data, size_t data_size) -> bool
-#define ENGINE_STORAGE_FILE_LIST storage_file_list // (const char *pattern, char filenames[][256], uint16_t skip, uint16_t max_count) -> uint16_t
-#define ENGINE_STORAGE_SIZE storage_file_size      // (const char *file_path) -> size_t
+#define ENGINE_STORAGE_READ storage_file_read                       // (const char *file_path, void *buffer, size_t buffer_size) -> size_t
+#define ENGINE_STORAGE_WRITE storage_file_write                     // (const char *file_path, const void *data, size_t data_size) -> bool
+#define ENGINE_STORAGE_FILE_LIST storage_file_list                  // (const char *pattern, char filenames[][256], uint16_t skip, uint16_t max_count) -> uint16_t
+#define ENGINE_STORAGE_SIZE storage_file_size                       // (const char *file_path) -> size_t
+#define ENGINE_STORAGE_FILE_OPEN storage_file_open                  // (const char *filename) -> void*
+#define ENGINE_STORAGE_FILE_CLOSE storage_file_close                // (void *handle) -> void
+#define ENGINE_STORAGE_FILE_SEEK storage_file_seek                  // (void *handle, size_t offset) -> bool
+#define ENGINE_STORAGE_READ_FILE_CHUNK storage_file_read_file_chunk // (void *handle, void *buffer, size_t buffer_size) -> size_t
+#define ENGINE_ALLOW_STORAGE_SPRITES 1                              // allow streaming sprites from storage
 #endif
 
 // psram
@@ -135,3 +133,14 @@
 #define ENGINE_INPUT_READ() (input_char_to_button(INPUT_MP_READ()))
 
 #define ENGINE_TEXTURE_CACHE_SLOTS 3
+
+// sound
+#include "../../picoware_boards/picoware_boards.h"
+#if BOARD_HAS_AUDIO == 1
+#define ENGINE_SOUND_INCLUDE "../../audio/audio.h"
+// #define ENGINE_SOUND_PLAY_MONO_FREQUENCY sound_play_mono_frequency     // (int frequency, int duration_ms)
+#define ENGINE_SOUND_PLAY_STEREO_FREQUENCY audio_play_sound_blocking // (int left_freq, int right_freq, int duration_ms)
+#define ENGINE_SOUND_PLAY_PCM audio_push_samples                     // (const int16_t *samples, int count)
+#define ENGINE_SOUND_PLAY_WAV audio_play_wav                         // (const char *path)
+#define ENGINE_SOUND_STOP audio_stop                                 // () -> void
+#endif

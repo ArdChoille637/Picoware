@@ -6,15 +6,21 @@ static inline Sprite3D *sprite3d_get_context(sprite3d_mp_obj_t *self)
     return static_cast<Sprite3D *>(self->context);
 }
 
-mp_obj_t sprite3d_mp_init(void *context, bool psramAllowed)
+mp_obj_t sprite3d_mp_init(void *context, bool psramAllowed, bool useStorage)
 {
     sprite3d_mp_obj_t *sprite3d = mp_obj_malloc_with_finaliser(sprite3d_mp_obj_t, &sprite3d_mp_type);
     sprite3d->base.type = &sprite3d_mp_type;
-    sprite3d->context = context ? context : new Sprite3D(psramAllowed);
+    sprite3d->context = context ? context : ENGINE_MEM_NEW Sprite3D(psramAllowed, useStorage);
+    if (!sprite3d->context)
+    {
+        sprite3d->freed = true;
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("unable to allocate Sprite3D"));
+    }
     sprite3d->freed = false;
     Sprite3D *ctx = sprite3d_get_context(sprite3d);
     Vector pos = ctx->getPosition();
     sprite3d->position_obj = vector_mp_init(pos.x, pos.y, pos.z, pos.integer);
+    sprite3d->owned = context ? false : true;
     return MP_OBJ_FROM_PTR(sprite3d);
 }
 
@@ -49,9 +55,10 @@ void sprite3d_mp_print(const mp_print_t *print, mp_obj_t self_in, mp_print_kind_
 mp_obj_t sprite3d_mp_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args)
 {
     // Arguments: psramAllowed (bool, optional)
-    mp_arg_check_num(n_args, n_kw, 0, 1, true);
+    mp_arg_check_num(n_args, n_kw, 0, 2, true);
     bool psramAllowed = n_args > 0 ? mp_obj_is_true(args[0]) : ENGINE_SPRITE3D_PSRAM_DEFAULT;
-    return sprite3d_mp_init(nullptr, psramAllowed);
+    bool useStorage = n_args > 1 ? mp_obj_is_true(args[1]) : false;
+    return sprite3d_mp_init(nullptr, psramAllowed, useStorage);
 }
 
 mp_obj_t sprite3d_mp_del(mp_obj_t self_in)
@@ -59,13 +66,15 @@ mp_obj_t sprite3d_mp_del(mp_obj_t self_in)
     sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
     if (!self)
         return mp_const_none;
-    if (self->freed)
-    {
-        return mp_const_none;
-    }
     Sprite3D *ctx = sprite3d_get_context(self);
     if (ctx)
-        delete ctx;
+    {
+        if (self->owned)
+        {
+            ENGINE_MEM_DELETE ctx;
+            ctx = nullptr;
+        }
+    }
     self->context = nullptr;
     self->freed = true;
     self->position_obj = MP_OBJ_NULL;
@@ -167,7 +176,7 @@ mp_obj_t sprite3d_mp_get_triangle(mp_obj_t self_in, mp_obj_t index_obj)
 {
     sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
     Sprite3D *ctx = sprite3d_get_context(self);
-    Triangle3D *triangle = new Triangle3D();
+    Triangle3D *triangle = m_new_obj_maybe(Triangle3D);
     if (!triangle)
         mp_raise_ValueError(MP_ERROR_TEXT("failed to allocate triangle"));
     mp_int_t index = mp_obj_get_int(index_obj);
@@ -347,10 +356,9 @@ mp_obj_t sprite3d_mp_initialize_as_house(size_t n_args, const mp_obj_t *args)
     // Arguments: self, pos, width, height, rotation, color (optional)
     sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(args[0]));
     Sprite3D *ctx = sprite3d_get_context(self);
-    mp_obj_t native_vec = mp_obj_cast_to_native_base(args[1], MP_OBJ_FROM_PTR(&vector_mp_type));
-    if (native_vec == MP_OBJ_NULL)
+    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(vector_mp_get(args[1]));
+    if (!pos_vec)
         mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for position"));
-    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_vec));
     Vector pos(pos_vec->x, pos_vec->y, pos_vec->z, pos_vec->integer);
     float width = mp_obj_get_float(args[2]);
     float height = mp_obj_get_float(args[3]);
@@ -365,10 +373,9 @@ mp_obj_t sprite3d_mp_initialize_as_humanoid(size_t n_args, const mp_obj_t *args)
     // Arguments: self, pos, height, rotation, color (optional)
     sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(args[0]));
     Sprite3D *ctx = sprite3d_get_context(self);
-    mp_obj_t native_vec = mp_obj_cast_to_native_base(args[1], MP_OBJ_FROM_PTR(&vector_mp_type));
-    if (native_vec == MP_OBJ_NULL)
+    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(vector_mp_get(args[1]));
+    if (!pos_vec)
         mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for position"));
-    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_vec));
     Vector pos(pos_vec->x, pos_vec->y, pos_vec->z, pos_vec->integer);
     float height = mp_obj_get_float(args[2]);
     float rotation = mp_obj_get_float(args[3]);
@@ -382,10 +389,9 @@ mp_obj_t sprite3d_mp_initialize_as_pillar(size_t n_args, const mp_obj_t *args)
     // Arguments: self, pos, height, radius, color (optional)
     sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(args[0]));
     Sprite3D *ctx = sprite3d_get_context(self);
-    mp_obj_t native_vec = mp_obj_cast_to_native_base(args[1], MP_OBJ_FROM_PTR(&vector_mp_type));
-    if (native_vec == MP_OBJ_NULL)
+    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(vector_mp_get(args[1]));
+    if (!pos_vec)
         mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for position"));
-    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_vec));
     Vector pos(pos_vec->x, pos_vec->y, pos_vec->z, pos_vec->integer);
     float height = mp_obj_get_float(args[2]);
     float radius = mp_obj_get_float(args[3]);
@@ -399,10 +405,9 @@ mp_obj_t sprite3d_mp_initialize_as_tree(size_t n_args, const mp_obj_t *args)
     // Arguments: self, pos, height, color (optional)
     sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(args[0]));
     Sprite3D *ctx = sprite3d_get_context(self);
-    mp_obj_t native_vec = mp_obj_cast_to_native_base(args[1], MP_OBJ_FROM_PTR(&vector_mp_type));
-    if (native_vec == MP_OBJ_NULL)
+    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(vector_mp_get(args[1]));
+    if (!pos_vec)
         mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for position"));
-    vector_mp_obj_t *pos_vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_vec));
     Vector pos(pos_vec->x, pos_vec->y, pos_vec->z, pos_vec->integer);
     float height = mp_obj_get_float(args[2]);
     uint16_t color = n_args > 3 ? static_cast<uint16_t>(mp_obj_get_int(args[3])) : 0x0000;
@@ -423,10 +428,9 @@ mp_obj_t sprite3d_mp_set_position(mp_obj_t self_in, mp_obj_t position_obj)
 {
     sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
     Sprite3D *ctx = sprite3d_get_context(self);
-    mp_obj_t native_vec = mp_obj_cast_to_native_base(position_obj, MP_OBJ_FROM_PTR(&vector_mp_type));
-    if (native_vec == MP_OBJ_NULL)
+    vector_mp_obj_t *vec = static_cast<vector_mp_obj_t *>(vector_mp_get(position_obj));
+    if (!vec)
         mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for position"));
-    vector_mp_obj_t *vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_vec));
     ctx->setPosition(Vector(vec->x, vec->y, vec->z, vec->integer));
     self->position_obj = position_obj;
     return mp_const_none;
@@ -441,8 +445,9 @@ mp_obj_t sprite3d_mp_position_set(size_t n_args, const mp_obj_t *args)
     float y = n_args > 2 ? mp_obj_get_float(args[2]) : ctx->getPosition().y;
     float z = n_args > 3 ? mp_obj_get_float(args[3]) : ctx->getPosition().z;
     ctx->positionSet(x, y, z);
-    mp_obj_t native_vec = mp_obj_cast_to_native_base(self->position_obj, MP_OBJ_FROM_PTR(&vector_mp_type));
-    vector_mp_obj_t *vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_vec));
+    vector_mp_obj_t *vec = static_cast<vector_mp_obj_t *>(vector_mp_get(self->position_obj));
+    if (!vec)
+        mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for position"));
     vec->x = x;
     vec->y = y;
     vec->z = z;
@@ -579,6 +584,58 @@ mp_obj_t sprite3d_mp_get_triangle_uvs(mp_obj_t self_in, mp_obj_t index_obj)
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(sprite3d_mp_get_triangle_uvs_obj, sprite3d_mp_get_triangle_uvs);
 
+mp_obj_t sprite3d_mp_share_storage_file(mp_obj_t self_in, mp_obj_t source_in)
+{
+    sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
+    sprite3d_mp_obj_t *source = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(source_in));
+    Sprite3D *ctx = sprite3d_get_context(self);
+    Sprite3D *source_ctx = sprite3d_get_context(source);
+#ifndef ENGINE_ALLOW_STORAGE_SPRITES
+    return mp_const_false; // Storage sprites not allowed
+#else
+    return ctx->shareStorageFile(source_ctx) ? mp_const_true : mp_const_false;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(sprite3d_mp_share_storage_file_obj, sprite3d_mp_share_storage_file);
+
+mp_obj_t sprite3d_mp_open_storage(size_t n_args, const mp_obj_t *args)
+{
+#ifndef ENGINE_ALLOW_STORAGE_SPRITES
+    void(n_args);
+    void(args);
+    return mp_const_false; // Storage sprites not allowed
+#else
+    sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(args[0]));
+    const char *path = mp_obj_str_get_str(args[1]);
+    size_t buffer_size = 2048;
+    void *buffer = nullptr;
+    if (n_args > 2)
+    {
+        buffer_size = mp_obj_get_int(args[2]);
+    }
+    if (n_args > 3)
+    {
+        mp_buffer_info_t bufinfo;
+        mp_get_buffer_raise(args[3], &bufinfo, MP_BUFFER_READ);
+        buffer = bufinfo.buf;
+        buffer_size = bufinfo.len;
+    }
+    Sprite3D *ctx = sprite3d_get_context(self);
+    return ctx->openStorage(path, buffer_size, buffer) ? mp_const_true : mp_const_false;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sprite3d_mp_open_storage_obj, 2, 4, sprite3d_mp_open_storage);
+
+mp_obj_t sprite3d_mp_share_texture(mp_obj_t self_in, mp_obj_t source_in)
+{
+    sprite3d_mp_obj_t *self = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
+    sprite3d_mp_obj_t *source = static_cast<sprite3d_mp_obj_t *>(MP_OBJ_TO_PTR(source_in));
+    Sprite3D *ctx = sprite3d_get_context(self);
+    Sprite3D *source_ctx = sprite3d_get_context(source);
+    return ctx->shareTexture(source_ctx) ? mp_const_true : mp_const_false;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(sprite3d_mp_share_texture_obj, sprite3d_mp_share_texture);
+
 static const mp_rom_map_elem_t sprite3d_mp_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_add_triangle), MP_ROM_PTR(&sprite3d_mp_add_triangle_obj)},
     {MP_ROM_QSTR(MP_QSTR_get_triangle), MP_ROM_PTR(&sprite3d_mp_get_triangle_obj)},
@@ -598,7 +655,7 @@ static const mp_rom_map_elem_t sprite3d_mp_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_initialize_as_humanoid), MP_ROM_PTR(&sprite3d_mp_initialize_as_humanoid_obj)},
     {MP_ROM_QSTR(MP_QSTR_initialize_as_pillar), MP_ROM_PTR(&sprite3d_mp_initialize_as_pillar_obj)},
     {MP_ROM_QSTR(MP_QSTR_initialize_as_tree), MP_ROM_PTR(&sprite3d_mp_initialize_as_tree_obj)},
-
+    {MP_ROM_QSTR(MP_QSTR_open_storage), MP_ROM_PTR(&sprite3d_mp_open_storage_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_depth_sort_enabled), MP_ROM_PTR(&sprite3d_mp_set_depth_sort_enabled_obj)},
     {MP_ROM_QSTR(MP_QSTR_position_set), MP_ROM_PTR(&sprite3d_mp_position_set_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_position), MP_ROM_PTR(&sprite3d_mp_set_position_obj)},
@@ -606,6 +663,8 @@ static const mp_rom_map_elem_t sprite3d_mp_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_set_scale), MP_ROM_PTR(&sprite3d_mp_set_scale_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_active), MP_ROM_PTR(&sprite3d_mp_set_active_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_wireframe), MP_ROM_PTR(&sprite3d_mp_set_wireframe_obj)},
+    {MP_ROM_QSTR(MP_QSTR_share_storage_file), MP_ROM_PTR(&sprite3d_mp_share_storage_file_obj)},
+    {MP_ROM_QSTR(MP_QSTR_share_texture), MP_ROM_PTR(&sprite3d_mp_share_texture_obj)},
     {MP_ROM_QSTR(MP_QSTR_from_path), MP_ROM_PTR(&sprite3d_mp_from_path_obj)},
     {MP_ROM_QSTR(MP_QSTR_from_uv_path), MP_ROM_PTR(&sprite3d_mp_from_uv_path_obj)},
     {MP_ROM_QSTR(MP_QSTR_from_texture_path), MP_ROM_PTR(&sprite3d_mp_from_texture_path_obj)},

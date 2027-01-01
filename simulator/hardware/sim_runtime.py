@@ -2,6 +2,7 @@ import json
 import os
 import time
 from waveshare_touch import TOUCH_GESTURE_CLICK
+from picoware.system.buttons import BUTTON_BACK
 
 
 class StopSimulation(SystemExit):
@@ -61,6 +62,7 @@ _wait_view = ""
 _assert_text = ""
 _seen_wait_view = False
 _seen_assert_text = False
+_expectation_error = ""
 _current_view_name = ""
 _recent_text = []
 _recent_input = []
@@ -83,7 +85,7 @@ KEY_NAMES = {
     "right": 0xB7,
     "escape": 0xB1,
     "esc": 0xB1,
-    "back": 0xB1,
+    "back": BUTTON_BACK,  # Logical Back is independent of the configured exit key.
     "break": 0xD0,
     "insert": 0xD1,
     "ins": 0xD1,
@@ -189,7 +191,7 @@ def configure(_root, _sd_root, _apps_source, _scale, _board, _max_frames, _headl
     global sd_profile, network_mode, bluetooth_mode, audio_mode, flipper_wifi_attached
     global speed_mode, target_fps, _frame_interval_ms, _last_frame_ms, _viewer_key_offset, _last_status_ms, _control_offset, audio_muted
     global frame_count, loop_count, open_target, _keys, _delayed_keys, _held_keys, _held_key_order, _lcd
-    global _wait_view, _assert_text, _seen_wait_view, _seen_assert_text, _current_view_name, _recent_text
+    global _current_view_name, _recent_text
     global _recent_input, _record_text, _ir_waveform, _ir_rx_timestamps
     global _key_callback, _background_key_poll, _notifying_key
     root = _root
@@ -232,10 +234,7 @@ def configure(_root, _sd_root, _apps_source, _scale, _board, _max_frames, _headl
     _held_keys = {}
     _held_key_order = []
     _lcd = None
-    _wait_view = ""
-    _assert_text = ""
-    _seen_wait_view = False
-    _seen_assert_text = False
+    set_script_expectations()
     _current_view_name = ""
     _recent_text = []
     _recent_input = []
@@ -468,7 +467,7 @@ def seed_sd(profile="dev"):
             "dark_mode": True,
             "deepseek_api_key": "",
             "debug": False,
-            "exit_button": 177,
+            "exit_button": BUTTON_BACK,
             "gmt_offset": 0,
             "gemini_api_key": "",
             "jblanked_api_key": "",
@@ -723,7 +722,8 @@ def get_ir_waveform():
 
 
 def set_script_expectations(wait_view="", assert_text=""):
-    global _wait_view, _assert_text, _seen_wait_view, _seen_assert_text
+    global _wait_view, _assert_text, _seen_wait_view, _seen_assert_text, _expectation_error
+    _expectation_error = ""
     _wait_view = str(wait_view or "")
     _assert_text = str(assert_text or "")
     _seen_wait_view = False if _wait_view else True
@@ -753,11 +753,16 @@ def note_text(text):
 
 
 def _check_expectations(final=False):
-    if final:
+    global _expectation_error
+    # A view may display the assertion's traceback, including the missing text.
+    # Keep the first failure across any subsequent swaps made by the alert.
+    if final and not _expectation_error:
         if _wait_view and not _seen_wait_view:
-            raise AssertionError("wait-view not reached: " + _wait_view + " current=" + _current_view_name)
-        if _assert_text and not _seen_assert_text:
-            raise AssertionError("assert-text not seen: " + _assert_text)
+            _expectation_error = "wait-view not reached: " + _wait_view + " current=" + _current_view_name
+        elif _assert_text and not _seen_assert_text:
+            _expectation_error = "assert-text not seen: " + _assert_text
+    if _expectation_error:
+        raise AssertionError(_expectation_error)
 
 
 def _log_event(text):
@@ -806,6 +811,7 @@ def _dispatch_key_callback():
             KEY_NAMES["right"]: b"\x02",
             KEY_NAMES["enter"]: b"\x0d",
             KEY_NAMES["back"]: b"\x0c",
+            KEY_NAMES["escape"]: b"\x0c",
         }
         data = controls.get(_keys.pop(0))
         if data is not None:
@@ -1383,6 +1389,13 @@ def poll_viewer_keys():
         text = data.decode()
     except AttributeError:
         text = str(data, "utf-8")
+    _apply_viewer_keys(text)
+
+
+def _apply_viewer_keys(text):
+    import picoware_boards
+
+    waveshare_s3 = picoware_boards.BOARD_ID == picoware_boards.BOARD_WAVESHARE_2_06
     for line in text.split("\n"):
         if line:
             parts = line.split()
@@ -1401,6 +1414,9 @@ def poll_viewer_keys():
                         if code not in _held_keys:
                             _held_key_order.append(code)
                         _held_keys[code] = True
+                        # The S3 top/bottom GPIO callbacks only fire on single clicks.
+                        if waveshare_s3 and code in (8, 13) and len(parts) >= 3 and parts[2] == "1":
+                            continue
                         # SDL repeat events drive held-key input in firmware apps.
                         push_key(code)
                         _record_key(code)

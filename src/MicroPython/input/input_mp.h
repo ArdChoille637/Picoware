@@ -20,10 +20,12 @@ extern "C"
     {
         mp_obj_base_t base;
         bool initialized;
-        bool was_capitalized;
     } input_mp_obj_t;
 
     extern const mp_obj_type_t input_mp_type;
+    extern bool input_mp_was_capitalized;
+
+    int input_mp_get_last_key(void);
 
     void input_mp_print(const mp_print_t *print, mp_obj_t self_in, mp_print_kind_t kind);
     mp_obj_t input_mp_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args);
@@ -36,6 +38,7 @@ extern "C"
     mp_obj_t input_mp_get_last_button(mp_obj_t self_in);
     mp_obj_t input_mp_get_point(mp_obj_t self_in);
     mp_obj_t input_mp_key_to_button(mp_obj_t self_in, mp_obj_t key);
+    mp_obj_t input_mp_reset(mp_obj_t self_in);
 
 #ifdef __cplusplus
 }

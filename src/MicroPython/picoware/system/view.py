@@ -6,6 +6,13 @@ import view
 class View(view.View):
     """A view managed by the ViewManager.
 
+    Args:
+        name (str): The name of the view.
+        run (callable): Function called every frame.
+        start (callable): Function called when the view is created.
+        stop (callable): Function called when the view is destroyed.
+        device_id (int, optional): The device this View was created for.
+
     Attributes:
         name (str): The name of the view.
         run (callable): Function called every frame.
@@ -16,7 +23,14 @@ class View(view.View):
 
     __slots__ = ("name", "_run", "_start", "_stop", "active")
 
-    def __init__(self, name: str, run: callable, start: callable, stop: callable):
+    def __init__(
+        self,
+        name: str,
+        run: callable,
+        start: callable,
+        stop: callable,
+        device_id: int = -1,
+    ):
         """Initialize the view with its name and callbacks.
 
         Args:
@@ -24,11 +38,12 @@ class View(view.View):
             run (callable): Function called every frame.
             start (callable): Function called when the view is created.
             stop (callable): Function called when the view is destroyed.
+            device_id (int, optional): The device this View was created for.
         """
         self._run = run
         self._start = start
         self._stop = stop
-        super().__init__(name, self.__start, self.__run, self.__stop)
+        super().__init__(name, self.__start, self.__run, self.__stop, device_id)
 
     def __setattr__(self, name, value):
         """Route attribute assignment through the underlying setters.
@@ -71,7 +86,7 @@ class View(view.View):
                     self.active = True
                     return True
             except Exception as e:
-                self.__alert("Error starting view: %s" % str(e), view_manager)
+                self.__alert(e, view_manager)
                 self.active = False
                 return False
         return False
@@ -86,7 +101,7 @@ class View(view.View):
             try:
                 self._stop(view_manager)
             except Exception as e:
-                self.__alert("Error stopping view: %s" % str(e), view_manager)
+                self.__alert(e, view_manager)
         self.active = False
 
     def __run(self, view_manager):
@@ -99,6 +114,6 @@ class View(view.View):
             try:
                 self._run(view_manager)
             except Exception as e:
-                self.__alert("Error running view: %s" % str(e), view_manager)
+                self.__alert(e, view_manager)
                 self.active = False
                 view_manager.back()

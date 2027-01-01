@@ -12,7 +12,7 @@
 #define CC_FULLY_SUPPORTED 1
 #endif
 
-#if defined(DESKTOP) || defined(ESP32) || defined(ESP_PLATFORM) || defined(WAVESHARE_2_06) || defined(CARDPUTER) || defined(V8) || defined(PANCAKE) || defined(WAVESHARE_C5_3_5) || defined(POOM) || defined(WAVESHARE_C6_2_06)
+#if defined(DESKTOP) || defined(ESP_PLATFORM) || defined(WAVESHARE_2_06) || defined(CARDPUTER) || defined(V8) || defined(PANCAKE) || defined(WAVESHARE_C5_3_5) || defined(POOM) || defined(WAVESHARE_C6_2_06)
 #define CC_HALF_SUPPORTED 1
 #endif
 
@@ -50,6 +50,9 @@
 #include "cc_malloc.h"
 #include "cc_peep.h"
 #include "io.h"
+#if defined(DESKTOP) || defined(ESP_PLATFORM)
+#include "thumb_interp.h"
+#endif
 
 // for compiler debug only,
 // limited and not for normal use
@@ -74,11 +77,18 @@
 
 #define K 1024 // one kilobyte
 
-#define DATA_BYTES (16 * K)  // data segment size
-#define TEXT_BYTES (16 * K)  // code segment size
+// Cardputer has no PSRAM. With the UI running a single 32 KiB block
+// cannot fit in either the initial heap or a new MicroPython heap split.
+#ifdef CARDPUTER
+#define DATA_BYTES (8 * K)
+#define TEXT_BYTES (8 * K)
+#define AST_TBL_BYTES (16 * K)
+#else
+#define DATA_BYTES (16 * K)
+#define TEXT_BYTES (16 * K)
+#define AST_TBL_BYTES (32 * K)
+#endif
 #define TS_TBL_BYTES (2 * K) // type size table size (released at run time)
-#define AST_TBL_BYTES \
-    (32 * K) // abstract syntax table size (released at run time)
 #define MEMBER_DICT_BYTES \
     (4 * K) // struct member table size (released at run time)
 
@@ -101,7 +111,12 @@ extern int cc_printf(void *stk, int wrds,
                      int prnt);            // shim for printf and sprintf
 extern void get_screen_xy(int *x, int *y); // retrieve screem dimensions
 extern void cc_exit(int rc);               // C exit function
-#ifdef PSHELL_MICROPYTHON
+#ifdef DESKTOP
+// Generated Thumb code contains absolute 32-bit addresses. The Unix GC heap
+// used by the shared MicroPython binding can live above that address range.
+static char *desktop_program_space;
+#define CC_PROGRAM_BASE desktop_program_space
+#elif defined(PSHELL_MICROPYTHON)
 extern char *cc_program_space;
 #define CC_PROGRAM_BASE cc_program_space
 #else
@@ -120,21 +135,6 @@ static union conv
 
 #if PICO_RP2040 || defined(CC_HALF_SUPPORTED)
 #if defined(CC_HALF_SUPPORTED)
-enum
-{
-    aeabi_idiv = 1,
-    aeabi_i2f,
-    aeabi_f2iz,
-    aeabi_fadd,
-    aeabi_fsub,
-    aeabi_fmul,
-    aeabi_fdiv,
-    aeabi_fcmple,
-    aeabi_fcmpgt,
-    aeabi_fcmplt,
-    aeabi_fcmpge,
-};
-
 static void (*fops[12])() = {0};
 #else
 // SDK floating point functions. RP2350 has HW instructions for these.
@@ -149,21 +149,6 @@ void __wrap___aeabi_fcmple();
 void __wrap___aeabi_fcmpgt();
 void __wrap___aeabi_fcmplt();
 void __wrap___aeabi_fcmpge();
-
-enum
-{
-    aeabi_idiv = 1,
-    aeabi_i2f,
-    aeabi_f2iz,
-    aeabi_fadd,
-    aeabi_fsub,
-    aeabi_fmul,
-    aeabi_fdiv,
-    aeabi_fcmple,
-    aeabi_fcmpgt,
-    aeabi_fcmplt,
-    aeabi_fcmpge,
-};
 
 static void (*fops[])() = {
     0,
@@ -224,30 +209,30 @@ static char *p UDATA, *lp UDATA;     // current position in source code
 static char *data UDATA;             // data/bss pointer
 static char *data_base UDATA;        // data/bss pointer
 // static int *base_sp UDATA;           // stack
-static uint16_t *le UDATA;           //
-static uint16_t *ecas UDATA;         // case statement patch-up pointer
-static int *ncas UDATA;              // case statement patch-up pointer
-static uint16_t *def UDATA;          // default statement patch-up pointer
-static struct patch_s *brks UDATA;   // break statement patch-up pointer
-static struct patch_s *cnts UDATA;   // continue statement patch-up pointer
-static struct patch_s *pcrel UDATA;  // pc relative address patch-up pointer
-static uint16_t *pcrel_1st UDATA;    // first relative load address in group
-static int pcrel_count UDATA;        // first relative load address in group
-static int swtc UDATA;               // !0 -> in a switch-stmt context
-static int brkc UDATA;               // !0 -> in a break-stmt context
-static int cntc UDATA;               // !0 -> in a continue-stmt context
-static int *tsize UDATA;             // array (indexed by type) of type sizes
-static int tnew UDATA;               // next available type
-static int tk UDATA;                 // current token
-static int ty UDATA;                 // current expression type
-                                     // bit 0:1 - tensor rank, eg a[4][4][4]
-                                     // 0=scalar, 1=1d, 2=2d, 3=3d
-                                     //   1d etype -- bit 0:30)
-                                     //   2d etype -- bit 0:15,16:30 [32768,65536]
-                                     //   3d etype -- bit 0:10,11:20,21:30 [1024,1024,2048]
-                                     // bit 2:9 - type
-                                     // bit 10:11 - ptr level
-static int compound UDATA;           // manage precedence of compound assign expressions
+static uint16_t *le UDATA;          //
+static uint16_t *ecas UDATA;        // case statement patch-up pointer
+static int *ncas UDATA;             // case statement patch-up pointer
+static uint16_t *def UDATA;         // default statement patch-up pointer
+static struct patch_s *brks UDATA;  // break statement patch-up pointer
+static struct patch_s *cnts UDATA;  // continue statement patch-up pointer
+static struct patch_s *pcrel UDATA; // pc relative address patch-up pointer
+static uint16_t *pcrel_1st UDATA;   // first relative load address in group
+static int pcrel_count UDATA;       // first relative load address in group
+static int swtc UDATA;              // !0 -> in a switch-stmt context
+static int brkc UDATA;              // !0 -> in a break-stmt context
+static int cntc UDATA;              // !0 -> in a continue-stmt context
+static int *tsize UDATA;            // array (indexed by type) of type sizes
+static int tnew UDATA;              // next available type
+static int tk UDATA;                // current token
+static int ty UDATA;                // current expression type
+                                    // bit 0:1 - tensor rank, eg a[4][4][4]
+                                    // 0=scalar, 1=1d, 2=2d, 3=3d
+                                    //   1d etype -- bit 0:30)
+                                    //   2d etype -- bit 0:15,16:30 [32768,65536]
+                                    //   3d etype -- bit 0:10,11:20,21:30 [1024,1024,2048]
+                                    // bit 2:9 - type
+                                    // bit 10:11 - ptr level
+static int compound UDATA;          // manage precedence of compound assign expressions
 static int rtf UDATA,
     rtt UDATA;                        // return flag and return type for current function
 static int loc UDATA;                 // local variable offset
@@ -537,19 +522,16 @@ static int x_printf(int etype);
 static int x_sprintf(int etype);
 static char *x_strdup(char *s);
 
-// external function table entry
-struct externs_s
-{
-    const char *name;             // function name
-    const int etype;              // function return and parameter type
-    const struct define_grp *grp; // help group
-    const void *extrn;            // function address
-    const int ret_float : 1;      // returns float
-};
-
-static const struct externs_s externs[] = {
+static const struct cc_extern_entry externs[] = {
 #include "cc_extrns.h"
 };
+
+#if defined(DESKTOP) || defined(ESP_PLATFORM)
+const struct cc_extern_entry *cc_extern(unsigned index)
+{
+    return index < sizeof(externs) / sizeof(externs[0]) ? &externs[index] : NULL;
+}
+#endif
 
 // help group definitions
 static const struct
@@ -769,11 +751,12 @@ typedef struct
 #define Enter_entry(a) (*((Enter_entry_t *)a))
 #define Enter_words (sizeof(Enter_entry_t) / sizeof(int))
 
-static uint16_t *ast_Enter(int val)
+static int *ast_Enter(int val)
 {
     push_ast(Enter_words);
     Enter_entry(n).tk = Enter;
     Enter_entry(n).val = val;
+    return n;
 }
 
 // two word entries
@@ -807,6 +790,20 @@ typedef struct
 } Num_entry_t;
 #define Num_entry(a) (*((Num_entry_t *)a))
 #define Num_words (sizeof(Num_entry_t) / sizeof(int))
+
+// Read/write a float stored in the int slot of a Num entry. memcpy
+// avoids strict-aliasing violations from type-punning pointer casts.
+static float num_entry_float(int *a)
+{
+    float f;
+    memcpy(&f, &Num_entry(a).val, sizeof(f));
+    return f;
+}
+
+static void num_entry_set_float(int *a, float f)
+{
+    memcpy(&Num_entry(a).val, &f, sizeof(f));
+}
 
 static void ast_Num(int val)
 {
@@ -920,7 +917,7 @@ static void expr(int lev);
  */
 static void next()
 {
-    char *pp, *tp, tc;
+    char *pp, *tp;
     int t, t2;
     struct ident_s *i2;
 
@@ -972,9 +969,13 @@ static void next()
         {
             tk = Num;                             // token is char or int
             tkv.i = strtoul((pp = p - 1), &p, 0); // octal, decimal, hex parsing
-            if (*p == '.')
+            if (*p == '.' || *p == 'e' || *p == 'E')
             {
                 tkv.f = strtof(pp, &p);
+                // strtof stops before the suffix. Leaving it for next()
+                // would declare a spurious local named f or F.
+                if (*p == 'f' || *p == 'F')
+                    ++p;
                 tk = NumF;
             } // float
             return;
@@ -1155,7 +1156,7 @@ static void next()
                     case '7':
                         t = tkv.i - '0';
                         t2 = 1;
-                        while (*p >= '0' & *p <= '7')
+                        while (*p >= '0' && *p <= '7')
                         {
                             if (++t2 > 3)
                                 break;
@@ -1168,13 +1169,13 @@ static void next()
                     case 'x':
                     case 'X':
                         t = 0;
-                        while ((*p >= '0' & *p <= '9') ||
-                               (*p >= 'a' & *p <= 'f') ||
-                               (*p >= 'A' & *p <= 'F'))
+                        while ((*p >= '0' && *p <= '9') ||
+                               (*p >= 'a' && *p <= 'f') ||
+                               (*p >= 'A' && *p <= 'F'))
                         {
-                            if (*p >= '0' & *p <= '9')
+                            if (*p >= '0' && *p <= '9')
                                 t = (t << 4) + *p++ - '0';
-                            else if (*p >= 'A' & *p <= 'F')
+                            else if (*p >= 'A' && *p <= 'F')
                                 t = (t << 4) + *p++ - 'A' + 10;
                             else
                                 t = (t << 4) + *p++ - 'a' + 10;
@@ -1491,7 +1492,7 @@ static void expr(int lev)
             }
             if (src_opt && !d->inserted)
             {
-                d->inserted;
+                d->inserted = 1;
                 int namelen = d->hash & 0x3f;
                 char ch = d->name[namelen];
                 d->name[namelen] = 0;
@@ -1733,7 +1734,7 @@ static void expr(int lev)
                     if (ast_Tk(n) == Num)
                     {
                         ast_Tk(n) = NumF;
-                        *((float *)&Num_entry(n).val) = Num_entry(n).val;
+                        num_entry_set_float(n, (float)Num_entry(n).val);
                     }
                     else
                     {
@@ -1746,7 +1747,7 @@ static void expr(int lev)
                     if (ast_Tk(n) == NumF)
                     {
                         ast_Tk(n) = Num;
-                        Num_entry(n).val = *((float *)&Num_entry(n).val);
+                        Num_entry(n).val = (int)num_entry_float(n);
                     }
                     else
                     {
@@ -2084,8 +2085,8 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    Num_entry(b).val = (*((float *)&Num_entry(b).val) >=
-                                        *((float *)&Num_entry(n).val));
+                    Num_entry(b).val =
+                        num_entry_float(b) >= num_entry_float(n);
                     ast_Tk(b) = Num;
                     n = b;
                 }
@@ -2114,8 +2115,8 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    Num_entry(b).val = (*((float *)&Num_entry(b).val) <
-                                        *((float *)&Num_entry(n).val));
+                    Num_entry(b).val =
+                        num_entry_float(b) < num_entry_float(n);
                     ast_Tk(b) = Num;
                     n = b;
                 }
@@ -2142,8 +2143,8 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    Num_entry(b).val = (*((float *)&Num_entry(b).val) >
-                                        *((float *)&Num_entry(n).val));
+                    Num_entry(b).val =
+                        num_entry_float(b) > num_entry_float(n);
                     ast_Tk(b) = Num;
                     n = b;
                 }
@@ -2170,8 +2171,8 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    Num_entry(b).val = (*((float *)&Num_entry(b).val) <=
-                                        *((float *)&Num_entry(n).val));
+                    Num_entry(b).val =
+                        num_entry_float(b) <= num_entry_float(n);
                     ast_Tk(b) = Num;
                     n = b;
                 }
@@ -2246,9 +2247,9 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    *((float *)&Num_entry(b).val) =
-                        (*((float *)&Num_entry(b).val) +
-                         *((float *)&Num_entry(n).val));
+                    num_entry_set_float(b,
+                                        num_entry_float(b) +
+                                            num_entry_float(n));
                     n = b;
                 }
                 else
@@ -2301,9 +2302,9 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    *((float *)&Num_entry(b).val) =
-                        (*((float *)&Num_entry(b).val) -
-                         *((float *)&Num_entry(n).val));
+                    num_entry_set_float(b,
+                                        num_entry_float(b) -
+                                            num_entry_float(n));
                     n = b;
                 }
                 else
@@ -2404,8 +2405,9 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    *((float *)&Num_entry(b).val) *=
-                        *((float *)&Num_entry(n).val);
+                    num_entry_set_float(b,
+                                        num_entry_float(b) *
+                                            num_entry_float(n));
                     n = b;
                 }
                 else
@@ -2462,9 +2464,9 @@ static void expr(int lev)
             {
                 if (ast_Tk(n) == NumF && ast_Tk(b) == NumF)
                 {
-                    *((float *)&Num_entry(b).val) =
-                        (*((float *)&Num_entry(b).val) /
-                         *((float *)&Num_entry(n).val));
+                    num_entry_set_float(b,
+                                        num_entry_float(b) /
+                                            num_entry_float(n));
                     n = b;
                 }
                 else
@@ -2665,7 +2667,7 @@ static void expr(int lev)
 // global array initialization
 static void init_array(struct ident_s *tn, int extent[], int dim)
 {
-    int i, cursor, match, coff = 0, off, empty, *vi;
+    int i, cursor, match, coff = 0, off, empty = 0, *vi;
     int inc[3];
 
     inc[0] = extent[dim - 1];
@@ -2758,7 +2760,7 @@ static void init_array(struct ident_s *tn, int extent[], int dim)
                 }
                 else
                 {
-                    *((float *)&Num_entry(n).val) = (float)Num_entry(n).val;
+                    num_entry_set_float(n, (float)Num_entry(n).val);
                     vi[i++] = Num_entry(n).val;
                 }
             }
@@ -2766,7 +2768,7 @@ static void init_array(struct ident_s *tn, int extent[], int dim)
             {
                 if (match == INT)
                 {
-                    vi[i++] = (int)*((float *)(&Num_entry(n).val));
+                    vi[i++] = (int)num_entry_float(n);
                 }
                 else
                     fatal("illegal char/string initializer");
@@ -3037,7 +3039,11 @@ static void emit_branch(uint16_t *to)
 static void emit_fop(int n)
 {
     if (!ofn) // if exe output emit negative external function index
+#if defined(DESKTOP) || defined(ESP_PLATFORM)
+        emit_load_long_imm(3, CC_THUMB_FLOAT + 2 * n + 1, 0);
+#else
         emit_load_long_imm(3, (int)fops[n], 0);
+#endif
     else
         emit_load_long_imm(3, -n, 1);
     emit(0x4798); // blx r3
@@ -3420,24 +3426,20 @@ static uint16_t *emit_call(int n)
 
 static void emit_syscall(int n, int np)
 {
-    const struct externs_s *p = externs + n;
+    const struct cc_extern_entry *p = externs + n;
     int nparm = np & ADJ_MASK;
     int stack_parms = nparm > 4 ? nparm - 4 : 0;
     int stack_padding = stack_parms & 1;
     int via_r12 = 0;
-    if (IS_PRINTF(p))
+    if (IS_PRINTF(p) || IS_SPRINTF(p))
     {
         emit_load_immediate(0, np);
         if (!ofn)
-            emit_load_long_imm(3, (int)x_printf, 0);
-        else
-            emit_load_long_imm(3, n, 1);
-    }
-    else if (IS_SPRINTF(p))
-    {
-        emit_load_immediate(0, np);
-        if (!ofn)
-            emit_load_long_imm(3, (int)x_sprintf, 0);
+#if defined(DESKTOP) || defined(ESP_PLATFORM)
+            emit_load_long_imm(3, CC_THUMB_EXTERN + 2 * n + 1, 0);
+#else
+            emit_load_long_imm(3, (int)p->extrn, 0);
+#endif
         else
             emit_load_long_imm(3, n, 1);
 #if PICO_RP2350
@@ -3453,7 +3455,11 @@ static void emit_syscall(int n, int np)
     else
     {
         if (!ofn)
+#if defined(DESKTOP) || defined(ESP_PLATFORM)
+            emit_load_long_imm(3, CC_THUMB_EXTERN + 2 * n + 1, 0);
+#else
             emit_load_long_imm(3, (int)p->extrn, 1);
+#endif
         else
             emit_load_long_imm(3, n, 1);
         if (nparm > 3)
@@ -3845,11 +3851,9 @@ static void gen(int *n)
         c = (uint16_t *)cnts;
         cnts = 0;
         gen((int *)For_entry(n).body); // loop body
-        uint16_t *t2;
         while (cnts)
         {
             t = (uint16_t *)cnts->next;
-            t2 = e;
             patch_branch(cnts->addr, e + 1);
             cc_free(cnts, 0);
             cnts = (struct patch_s *)t;
@@ -4757,7 +4761,9 @@ static int printf_sprintf(int etype, int prntf, int *sp)
                 double d;
                 int ii[2];
             } u;
-            u.d = *((float *)&sp[j]);
+            float f;
+            memcpy(&f, &sp[j], sizeof(f));
+            u.d = f;
             stack[stkp++] = u.ii[0];
             stack[stkp++] = u.ii[1];
         }
@@ -4782,7 +4788,6 @@ static int x_printf(int etype)
 #if defined(CC_FULLY_SUPPORTED)
     int *sp;
     asm volatile("mov %0, sp \n" : "=r"(sp));
-    sp += 2;
     return printf_sprintf(etype, 1, sp);
 #else
     (void)etype;
@@ -4795,7 +4800,6 @@ static int x_sprintf(int etype)
 #if defined(CC_FULLY_SUPPORTED)
     int *sp;
     asm volatile("mov %0, sp \n" : "=r"(sp));
-    sp += 2;
     return printf_sprintf(etype, 0, sp);
 #else
     (void)etype;
@@ -4947,6 +4951,13 @@ int cc_run_source(const char *source, size_t len)
 {
     if (!source || len > INT_MAX)
         return -1;
+#ifdef DESKTOP
+    if (desktop_program_space)
+        return -1;
+    desktop_program_space = cc_desktop_alloc(TEXT_BYTES + DATA_BYTES);
+    if (!desktop_program_space)
+        return -1;
+#endif
     const char *previous_source = source_override;
     size_t previous_len = source_override_len;
     source_override = source;
@@ -4955,6 +4966,10 @@ int cc_run_source(const char *source, size_t len)
     int result = cc(0, 2, argv);
     source_override = previous_source;
     source_override_len = previous_len;
+#ifdef DESKTOP
+    cc_desktop_free(desktop_program_space, TEXT_BYTES + DATA_BYTES);
+    desktop_program_space = NULL;
+#endif
     return result;
 }
 
@@ -5375,6 +5390,8 @@ int cc(int mode, int argc, char **argv)
                  : "=r"(rslt)
                  : "r"(exe.entry | 1), "r"(argc), "r"(argv)
                  : "r0", "r1", "r2", "r3");
+#elif defined(DESKTOP) || defined(ESP_PLATFORM)
+    rslt = cc_thumb_execute(CC_PROGRAM_BASE, TEXT_BYTES + DATA_BYTES, exe.entry, argc, argv);
 #else
     rslt = 0;
 #endif

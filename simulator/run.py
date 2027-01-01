@@ -42,6 +42,7 @@ _BOARD_DISPLAY_SIZES = {
     "crowpanel": (1024, 600),
     "cardputer": (240, 135),
     "cardputer-original": (240, 135),
+    "cardputer-zero": (320, 170),
     "waveshare-2.06": (410, 502),
     "waveshare-c6-2.06": (410, 502),
     "waveshare-c6-2-06": (410, 502),
@@ -89,6 +90,7 @@ def _parse_args(argv):
     opts = {
         "headless": True,
         "viewer": False,
+        "viewer_dir": "",
         "frames": 0,
         "exit_after_frames": 0,
         "scale": 2,
@@ -128,6 +130,11 @@ def _parse_args(argv):
         elif arg == "--viewer":
             opts["viewer"] = True
             opts["headless"] = True
+        elif arg == "--viewer-dir" and i + 1 < len(argv):
+            i += 1
+            opts["viewer"] = True
+            opts["headless"] = True
+            opts["viewer_dir"] = _abspath(argv[i])
         elif arg == "--sdl":
             opts["headless"] = False
         elif arg == "--frames" and i + 1 < len(argv):
@@ -214,7 +221,9 @@ def _parse_args(argv):
             i += 1
             opts["record"] = _abspath(argv[i])
         elif arg == "--help":
-            print("usage: micropython simulator/run.py [--viewer] [--sdl] [--headless] [--frames N] [--exit-after-frames N] [--speed auto|real|pico2w|fast|unlimited] [--fps N] [--network real|offline] [--bluetooth virtual|off] [--audio real|silent] [--keys a,b] [--keys-text TEXT] [--record FILE] [--open NAME] [--app NAME] [--game NAME] [--apps-source PATH] [--reset-sd] [--sd-profile clean|dev|media|network-fixtures] [--screenshot PATH] [--coverage apps|games|all] [--script FILE] [--wait-view NAME] [--assert-text TEXT] [--capabilities] [--sim-check] [--keep-interpreter]")
+            print(
+                "usage: micropython simulator/run.py [--viewer] [--viewer-dir DIR] [--sdl] [--headless] [--frames N] [--exit-after-frames N] [--speed auto|real|pico2w|fast|unlimited] [--fps N] [--network real|offline] [--bluetooth virtual|off] [--audio real|silent] [--keys a,b] [--keys-text TEXT] [--record FILE] [--open NAME] [--app NAME] [--game NAME] [--apps-source PATH] [--reset-sd] [--sd-profile clean|dev|media|network-fixtures] [--screenshot PATH] [--coverage apps|games|all] [--script FILE] [--wait-view NAME] [--assert-text TEXT] [--capabilities] [--sim-check] [--keep-interpreter]"
+            )
             raise SystemExit
         else:
             print("Unknown argument:", arg)
@@ -279,7 +288,9 @@ def _safe_reset_sd(path):
     allowed = target == sim_default or target.startswith("/tmp/")
     if not allowed:
         print("--reset-sd refused unsafe path:", target)
-        print("Use the default simulator/sdcard or a path under /tmp for destructive reset.")
+        print(
+            "Use the default simulator/sdcard or a path under /tmp for destructive reset."
+        )
         raise SystemExit(2)
     if target in ("", "/", "/tmp", THIS_DIR, ROOT):
         print("--reset-sd refused root-like path:", target)
@@ -301,7 +312,6 @@ def _run_main():
             fatal_errors.append(str(message))
             builtins.print(message)
         return original_alert(self, message, *args, **kwargs)
-
 
     def main_print(*args, **kwargs):
         separator = kwargs.get("sep", " ")
@@ -332,73 +342,47 @@ def _run_main():
     if result is False:
         raise RuntimeError("Picoware main reported a fatal error")
     if fatal_errors:
-        raise RuntimeError(
-            "Picoware main reported a fatal error: " + fatal_errors[-1]
-        )
+        raise RuntimeError("Picoware main reported a fatal error: " + fatal_errors[-1])
 
 
 def _install_view_tracking():
     """Report ViewManager transitions to the simulator harness."""
-    try:
-        import sim_runtime
-        from picoware.system.input import Input
-        from picoware.system.view_manager import ViewManager
-    except Exception:
+    import sim_runtime
+    from picoware.system.view import View
+    from picoware.system.view_manager import ViewManager
+
+    if getattr(View, "_sim_view_tracking_installed", False):
         return
 
-    if getattr(ViewManager, "_sim_view_tracking_installed", False):
-        return
+    # Native add, Back and Home can switch views entirely in C. Observe the
+    # callbacks bound by View.__init__ instead of replacing native methods.
+    original_start = View.__start
+    original_stop = View.__stop
 
-    def current_name(manager):
-        view = getattr(manager, "_current_view", None)
-        return getattr(view, "name", "")
+    def tracked_start(self, manager):
+        started = original_start(self, manager)
+        # A start callback may itself navigate to another view.
+        if started and getattr(manager.current_view, "name", None) == self.name:
+            sim_runtime.note_view(self.name)
+        return started
 
-    def note(manager):
-        try:
-            name = current_name(manager)
-            if name != getattr(sim_runtime, "_current_view_name", ""):
-                sim_runtime.note_view(name)
-        except Exception:
-            pass
+    def tracked_stop(self, manager):
+        original_stop(self, manager)
+        if sim_runtime._current_view_name == self.name:
+            sim_runtime.note_view("")
 
-    def note_name(name):
-        try:
-            if str(name or "") != getattr(sim_runtime, "_current_view_name", ""):
-                sim_runtime.note_view(name)
-        except Exception:
-            pass
-
-    original_switch_to = ViewManager.switch_to
-    original_back = ViewManager.back
-    original_remove = ViewManager.remove
-    def tracked_switch_to(self, *args, **kwargs):
-        if args:
-            note_name(args[0])
-        result = original_switch_to(self, *args, **kwargs)
-        note(self)
+    def tracked_clear_views(self):
+        # Cleanup drops the registry without invoking View.__stop.
+        current = self.current_view
+        result = super(ViewManager, self).clear_views()
+        if current is not None and sim_runtime._current_view_name == current.name:
+            sim_runtime.note_view("")
         return result
 
-    def tracked_back(self, *args, **kwargs):
-        result = original_back(self, *args, **kwargs)
-        note(self)
-        return result
-
-    def tracked_remove(self, *args, **kwargs):
-        result = original_remove(self, *args, **kwargs)
-        note(self)
-        return result
-
-    Input._sim_original_button = Input.button
-
-    def tracked_input_button(self):
-        sim_runtime.input_polled()
-        return self._sim_original_button
-
-    ViewManager.switch_to = tracked_switch_to
-    ViewManager.back = tracked_back
-    ViewManager.remove = tracked_remove
-    Input.button = property(tracked_input_button)
-    ViewManager._sim_view_tracking_installed = True
+    ViewManager.clear_views = tracked_clear_views
+    View.__start = tracked_start
+    View.__stop = tracked_stop
+    View._sim_view_tracking_installed = True
 
 
 def _quote(path):
@@ -419,7 +403,10 @@ def _bootstrap_runtime(opts):
     executable = getattr(sys, "executable", "micropython")
     selected = executable
     if not _module_available("picoware_desktop", "native_modules"):
-        build_dir = os.getenv("PICOWARE_DESKTOP_BUILD_DIR") or ROOT + "/builds/MicroPython/desktop"
+        build_dir = (
+            os.getenv("PICOWARE_DESKTOP_BUILD_DIR")
+            or ROOT + "/builds/MicroPython/desktop"
+        )
         candidate = build_dir + "/micropython"
         try:
             if os.stat(candidate)[0] & 0o111:
@@ -557,7 +544,10 @@ def _write_coverage_report(path, mode, rows):
                 + _json_escape(row[4])
                 + '"}'
             )
-        handle.write('],"summary":{"pass":%d,"fail":%d,"skipped":%d}}' % (passed, failed, skipped))
+        handle.write(
+            '],"summary":{"pass":%d,"fail":%d,"skipped":%d}}'
+            % (passed, failed, skipped)
+        )
     print("coverage", mode, "pass", passed, "fail", failed, "skipped", skipped)
     print("report", path)
 
@@ -602,6 +592,8 @@ def _run_coverage(opts):
             + _board_option(opts)
             + (" --app " if kind == "app" else " --game ")
             + _quote(name)
+            # Calculator waits for a key on the controls screen before start returns.
+            + (" --keys enter" if kind == "app" and name == "Calculator" else "")
             + " --wait-view "
             + _quote(view_name)
             + " >"
@@ -613,7 +605,9 @@ def _run_coverage(opts):
             rows.append((kind, name, "pass", "", log_path))
             print("[coverage:pass]", kind, name)
         else:
-            rows.append((kind, name, "fail", "child run exited " + str(status), log_path))
+            rows.append(
+                (kind, name, "fail", "child run exited " + str(status), log_path)
+            )
             print("[coverage:fail]", kind, name, status)
     _write_coverage_report(report_dir + "/coverage-" + mode + ".json", mode, rows)
     if any(row[2] == "fail" for row in rows):
@@ -646,9 +640,7 @@ def _run_sim_check(opts):
     _run_duplicate_app_link_check(opts)
     _seed_mmbasic_parity_fixture(opts)
     commands = (
-        "sh "
-        + _quote(THIS_DIR + "/build.sh")
-        + " --check",
+        "sh " + _quote(THIS_DIR + "/build.sh") + " --check",
         _interpreter_command()
         + " "
         + _quote(THIS_DIR + "/run.py")
@@ -668,7 +660,7 @@ def _run_sim_check(opts):
         _interpreter_command()
         + " "
         + _quote(THIS_DIR + "/run.py")
-        + " --headless --app Calculator --wait-view Calculator --frames 160 --audio silent --network offline --sd "
+        + " --headless --app Calculator --keys enter --wait-view Calculator --frames 160 --audio silent --network offline --sd "
         + _quote(opts["sd"])
         + " --apps-source "
         + _quote(opts["apps_source"])
@@ -767,7 +759,7 @@ def _run_sim_check(opts):
         _interpreter_command()
         + " "
         + _quote(THIS_DIR + "/run.py")
-        + " --headless --board flipper-zero --app Calculator --frames 40 --wait-view Calculator --audio silent --network offline --sd "
+        + " --headless --board flipper-zero --app Calculator --keys enter --frames 40 --wait-view Calculator --audio silent --network offline --sd "
         + _quote(opts["sd"])
         + " --apps-source "
         + _quote(opts["apps_source"]),
@@ -803,11 +795,17 @@ def _run_sim_check(opts):
     _run_fatal_exit_check(opts)
     if board_name not in ("desktop", "unix"):
         _run_mjs_check(opts)
-    if (board_name in ("desktop", "unix", "pimoroni-2w")
-            or board_name.startswith("picocalc-")):
+    if board_name in ("desktop", "unix", "pimoroni-2w") or board_name.startswith(
+        "picocalc-"
+    ):
         _run_view_manager_input_check(opts)
     _run_cleanup_parity_check(opts)
-    from task_checks import check_app_tasks, check_fixture_socket, check_scheduler, check_websocket
+    from task_checks import (
+        check_app_tasks,
+        check_fixture_socket,
+        check_scheduler,
+        check_websocket,
+    )
 
     check_scheduler()
     check_app_tasks()
@@ -821,16 +819,35 @@ def _run_view_manager_input_check(opts):
     import sim_runtime
     from picoware.system.view_manager import ViewManager
     from picoware.system.view import View
-    from picoware.system.buttons import BUTTON_UP, BUTTON_DOWN, BUTTON_CENTER, BUTTON_BACK
+    from picoware.system.buttons import (
+        BUTTON_A,
+        BUTTON_UP,
+        BUTTON_DOWN,
+        BUTTON_CENTER,
+        BUTTON_BACK,
+    )
 
-    sim_runtime.configure(ROOT, opts["sd"], opts["apps_source"], 1,
-                          opts["board"], 0, True, False, False, False, "",
-                          _network_mode="offline", _audio_mode="silent")
+    sim_runtime.configure(
+        ROOT,
+        opts["sd"],
+        opts["apps_source"],
+        1,
+        opts["board"],
+        0,
+        True,
+        False,
+        False,
+        False,
+        "",
+        _network_mode="offline",
+        _audio_mode="silent",
+    )
 
     class CheckedManager(ViewManager):
         def alert(self, message, back=False):
             raise RuntimeError("view input callback failed: " + str(message))
 
+    _install_view_tracking()
     manager = CheckedManager()
     observed = []
 
@@ -848,14 +865,21 @@ def _run_view_manager_input_check(opts):
         before = len(observed)
         manager.run()
         assert len(observed) == before + 1, "a frame must run exactly one view"
-        assert observed[-1] == (expected_view, expected_button, expected_button), observed[-1]
+        assert observed[-1] == (
+            expected_view,
+            expected_button,
+            expected_button,
+        ), observed[-1]
         assert manager.button == -1, "cached button leaked beyond the frame"
-        assert manager.input_manager._last_button == -1, "Input was not reset"
+        assert not manager.input_manager.was_capitalized, "Input was not reset"
 
     try:
         manager.add(View("input_parent", parent_run, lambda vm: True, None), True)
+        assert sim_runtime._current_view_name == "input_parent"
         manager.add(View("input_child", child_run, lambda vm: True, None))
         frame("parent", -1)
+        sim_runtime.push_key(ord("A"))
+        frame("parent", BUTTON_A)
         # Repeated reads must not consume the following queued key.
         sim_runtime.push_key(181)
         sim_runtime.push_key(182)
@@ -870,15 +894,122 @@ def _run_view_manager_input_check(opts):
         sim_runtime.push_key(13)
         frame("parent", BUTTON_CENTER)
         assert manager._current_view.name == "input_child"
+        assert sim_runtime._current_view_name == "input_child"
         frame("child", -1)
-        sim_runtime.push_key(8)
+        sim_runtime.enqueue_key_names("back")
         frame("child", BUTTON_BACK)
         assert manager._current_view.name == "input_parent"
+        assert sim_runtime._current_view_name == "input_parent"
         frame("parent", -1)
+
+        # A failed start must never satisfy --wait-view, even momentarily.
+        sim_runtime.set_script_expectations("failed_start")
+        try:
+            assert manager.add(View("failed_start", None, lambda vm: False, None), True)
+            assert not sim_runtime._seen_wait_view
+            assert sim_runtime._current_view_name == "input_parent"
+        finally:
+            sim_runtime.set_script_expectations()
+
+        from picoware.gui.text_editor import TextEditor
+
+        editor = TextEditor(manager)
+        manager.add(
+            View(
+                "input_editor", lambda vm: editor.run(vm.button), lambda vm: True, None
+            ),
+            True,
+        )
+        # An existing SD profile may select Escape for Back.
+        backspace_edits = manager._back_button != BUTTON_BACK
+        for key, expected in (
+            (97, "a"),
+            (32, "a "),
+            (98, "a b"),
+            (8, "a " if backspace_edits else "a b"),
+            (0xD4, "a" if backspace_edits else "a "),
+        ):
+            sim_runtime.push_key(key)
+            manager.run()
+            assert editor.current_text == expected, (key, editor.current_text, expected)
+
+        sim_runtime.enqueue_key_names("home")
+        manager.run()
+        assert sim_runtime._current_view_name == "input_parent"
+        assert manager._stack_depth == 0
+
+        # A foreign DEVICE_ID scales the first frame and is restored on Back.
+        import picoware_boards as boards
+
+        draw = manager.draw
+        states = []
+
+        def scaled_start(vm):
+            states.append((draw.scale_set, draw.scale_position))
+            draw._clear(0)
+            draw._fill_rectangle(120, 140, 24, 28, 0xFFFF)
+            return True
+
+        def scaled_stop(vm):
+            states.append((draw.scale_set, draw.scale_position))
+
+        assert manager.add(
+            View(
+                "scaled", None, scaled_start, scaled_stop, boards.BOARD_WAVESHARE_1_69_RP2350
+            ),
+            True,
+        )
+        assert draw._get_pixel(160, 160) == 0xFFFF
+        assert draw._get_pixel(191, 191) == 0xFFFF
+        assert draw._get_pixel(192, 192) == 0
+        assert manager.add(View("unscaled", None, lambda vm: True, None), True)
+        assert not draw.scale_set and not draw.scale_position
+        manager.back()
+        assert states == [(True, True), (False, False), (True, True)]
+        manager.back()
+        assert not draw.scale_set and not draw.scale_position
+        for device in (boards.BOARD_WAVESHARE_1_43_RP2350, boards.BOARD_WAVESHARE_2_06):
+            width, height = boards.get_display_size(device)
+            assert manager.add(View("scale_" + str(device), None, lambda vm: True, None, device), True)
+            draw._clear(0)
+            draw._fill_rectangle(0, 0, width, height, 0xFFFF)
+            assert draw._get_pixel(319, 319) == 0xFFFF
+            draw._clear(0)
+            draw._pixel(width // 2, height // 2, 0xFFFF)
+            assert draw._get_pixel(160, 160) == 0xFFFF
+            manager.back()
+        assert manager.add(View("unknown", None, lambda vm: True, None, 255), True)
+        assert not draw.scale_set and not draw.scale_position
+        draw._pixel(0, 0, 0xFFFF)
+        assert draw._get_pixel(0, 0) == 0xFFFF
+        manager.back()
+        audio = manager.audio
     finally:
         manager.__cleanup()
         gc.collect()
-    print("[sim-check:ok] ViewManager cached input, queued/repeated events, idle reset, and view transitions")
+    if audio is not None:
+        assert not audio.initialized
+        for method, args, error in (
+            (audio.play_wav, ("missing.wav",), RuntimeError),
+            (audio.play_mp3, ("missing.mp3",), TypeError),
+            (audio.play_note, (None,), TypeError),
+            (audio.play_song, (None,), TypeError),
+            (audio.set_volume, (50,), TypeError),
+            (audio.seek, (0,), TypeError),
+            (audio.stop, (), TypeError),
+            (audio.deinit, (), TypeError),
+        ):
+            try:
+                method(*args)
+            except error as exc:
+                assert str(exc) == "Audio not initialized"
+            else:
+                raise AssertionError("deinitialized audio accepted an operation")
+            assert not audio.initialized and not audio.is_playing
+    assert not sim_runtime._current_view_name, "cleanup retained the tracked view"
+    print(
+        "[sim-check:ok] ViewManager input, Back/Home, failed starts, view tracking, DEVICE_ID scaling and audio cleanup"
+    )
 
 
 def _run_cleanup_parity_check(opts):
@@ -888,24 +1019,49 @@ def _run_cleanup_parity_check(opts):
     from picoware.system.view_manager import ViewManager
     from picoware.system.view import View
 
-    sim_runtime.configure(ROOT, opts["sd"], opts["apps_source"], 1,
-                          opts["board"], 0, True, False, False, False, "",
-                          _network_mode="offline", _audio_mode="silent")
+    sim_runtime.configure(
+        ROOT,
+        opts["sd"],
+        opts["apps_source"],
+        1,
+        opts["board"],
+        0,
+        True,
+        False,
+        False,
+        False,
+        "",
+        _network_mode="offline",
+        _audio_mode="silent",
+    )
     for view_count in range(ViewManager.MAX_VIEWS + 1):
         manager = ViewManager()
         keyboard = manager.keyboard
         display = manager.draw
         for index in range(view_count):
             name = "cleanup_probe_" + str(index)
-            assert manager.add(View(name, None, lambda vm: True, None), switch_to=True)
-        assert manager._stack_depth == min(max(0, view_count - 1), manager.MAX_STACK_SIZE)
+            assert manager.add(View(name, None, lambda vm: True, None), True)
+        assert manager._stack_depth == min(
+            max(0, view_count - 1), manager.MAX_STACK_SIZE
+        )
         manager.__cleanup()
         assert len(manager.views) == manager.MAX_VIEWS
         assert all(view is None for view in manager.views)
         assert manager._stack_depth == 0
-        assert all(view is None for view in manager.view_stack), "cleanup retained a stacked view"
-        for field in ("_keyboard", "_draw", "_input_manager", "_app_loader",
-                      "_storage", "_wifi", "_time", "_timer", "_battery"):
+        assert all(
+            view is None for view in manager.view_stack
+        ), "cleanup retained a stacked view"
+        for field in (
+            "_keyboard",
+            "_draw",
+            "_input_manager",
+            "_app_loader",
+            "_storage",
+            "_wifi",
+            "_time",
+            "_timer",
+            "_battery",
+        ):
             assert getattr(manager, field) is None, field
         assert not display._initialized
         assert sim_runtime.get_lcd() is None
@@ -915,10 +1071,14 @@ def _run_cleanup_parity_check(opts):
         assert len(manager.views) == manager.MAX_VIEWS
         assert all(view is None for view in manager.views)
         assert manager._stack_depth == 0
-        assert all(view is None for view in manager.view_stack), "cleanup retained a stacked view"
+        assert all(
+            view is None for view in manager.view_stack
+        ), "cleanup retained a stacked view"
         del keyboard, display, manager
         gc.collect()
-    print("[sim-check:ok] ViewManager cleanup for 0..MAX_VIEWS, navigation stack, repeated cleanup, and recreation")
+    print(
+        "[sim-check:ok] ViewManager cleanup for 0..MAX_VIEWS, navigation stack, repeated cleanup, and recreation"
+    )
 
 
 def _run_cardputer_grove_check():
@@ -1016,7 +1176,14 @@ def _run_desktop_native_check(opts):
         sim_runtime.sd_root = opts["sd"]
         sim_runtime.root = ROOT
         sim_runtime._link_assets()
-        lcd.LCD()
+        display = lcd.LCD()
+        # TextEditor (including the REPL) inherits this native widget without
+        # attaching a Draw wrapper. Setting its prompt must reach the LCD.
+        from textbox import TextBox
+
+        textbox = TextBox(0, 40, display.width, 40, 10, 0xFFFF, 0)
+        textbox.set_text(">>> ")
+        assert sim_runtime._recent_text[-1] == ">>> " and any(display._buffer)
 
         engine = mmbasic.MMBasic(0xFFFF, 0, 0x07E0, 320, 320, 8, 8, 0, 0)
         if engine._start():
@@ -1047,13 +1214,41 @@ def _run_desktop_native_check(opts):
         # Exercise native method lookup, city rendering, and repeated teardown.
         from pico_gta import PicoGTA
         import sim_input
-        from engine import Sprite3D
+        from engine import Image, Sprite3D
 
         # The player now loads a bundled mesh through native SD storage.
-        sprite = Sprite3D()
-        assert sprite.from_path("picoware/apps/games/pico_gta/assets/woman.sprite3d", False)
-        assert sprite.triangle_count > 0
-        del sprite
+        mesh = "picoware/apps/games/pico_gta/assets/woman.sprite3d"
+        sprite = Sprite3D(False, True)
+        assert sprite.from_path(mesh, False)
+        # Triangle 51 starts the second 2040-byte read. Check the last
+        # partial chunk too, against the independently read SD records.
+        import ustruct
+
+        assert sprite.triangle_count == sd_mp.get_file_size(mesh) // 40 > 51
+        for index in (51, sprite.triangle_count - 1, 0):
+            triangle = sprite.get_triangle(index)
+            expected = ustruct.unpack("<3f", sd_mp.read(mesh, index * 40, 12))
+            assert (triangle.x1, triangle.y1, triangle.z1) == expected
+        assert sprite.open_storage("/sd/" + mesh)
+        shared = Sprite3D(False, True)
+        assert shared.share_storage_file(sprite)
+        shared.clear_triangles()
+        image = Image(vector.Vector(2, 2), True)
+        assert not image.open_storage(mesh + ".missing")
+        assert image.open_storage("/sdcard/" + mesh, 2)
+        gc.collect()
+        image.__del__()
+        del sprite, shared, image
+        gc.collect()
+
+        # Re-reserving one triangle at a time exhausts PSRAM far below the cap.
+        grown = Sprite3D(True)
+        for index in range(2000):
+            x = float(index % 100)
+            assert grown.add_triangle(x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0)
+        assert grown.triangle_count == 2000
+        assert grown.get_triangle(1999).x2 == 100.0
+        del grown
         gc.collect()
 
         from input_mp import Input as NativeInput
@@ -1082,7 +1277,7 @@ def _run_desktop_native_check(opts):
 
         from gameboy import GameBoy
         import cardputer_keyboard
-        from picoware.system.buttons import BUTTON_BACK, BUTTON_ESCAPE
+        from picoware.system.buttons import BUTTON_BACK, BUTTON_BACKSPACE, BUTTON_ESCAPE
 
         # Exercise the same native key mapping used by firmware GameBoy,
         # without launching a ROM/helper for this input contract check.
@@ -1090,10 +1285,21 @@ def _run_desktop_native_check(opts):
             keyboard = NativeInput(back_button)
             gameboy = GameBoy()
             try:
+                assert keyboard.key_to_button(BUTTON_BACK) == BUTTON_BACK
+                assert keyboard.key_to_button(8) == (
+                    BUTTON_BACK if back_button == BUTTON_BACK else BUTTON_BACKSPACE
+                )
                 gameboy.running = True
-                for raw, expected in ((181, 0), (182, 1), (183, 2),
-                                      (180, 3), (93, 59), (91, 58),
-                                      (45, 54), (61, 57)):
+                for raw, expected in (
+                    (181, 0),
+                    (182, 1),
+                    (183, 2),
+                    (180, 3),
+                    (93, 59),
+                    (91, 58),
+                    (45, 54),
+                    (61, 57),
+                ):
                     sim_runtime.push_key(raw)
                     assert gameboy.run() is None
                     assert gameboy.last_button == expected
@@ -1121,9 +1327,18 @@ def _run_desktop_native_check(opts):
                 assert not hasattr(game, "update_input")
                 assert not hasattr(game, "update_draw")
                 assert game.run() is None
-                sim_runtime.push_key(8)
+                sim_runtime.enqueue_key_names("back")
                 assert game.run() is None
                 assert not game.is_active
+                if cycle:
+                    import http
+
+                    http._last_response = object()
+                    http._last_error = "old request"
+                    game.__del__()
+                    assert http._last_response is None and not http.http_last_error()
+                    for name in ("run", "is_active", "__del__"):
+                        assert not hasattr(game, name)
             finally:
                 del game
                 gc.collect()
@@ -1137,21 +1352,26 @@ def _run_desktop_native_check(opts):
                 title = bytes(sim_runtime.get_lcd()._buffer)
                 sim_runtime.push_key(13)
                 city.run()
+                # Live traffic lights must retain their shared texture sources.
+                gc.collect()
                 sim_runtime.push_key(181)
                 city.run()
                 assert bytes(sim_runtime.get_lcd()._buffer) != title
                 # Open the in-game menu, wrap up to Exit and confirm.
-                for raw in (8, 181, 13):
+                for raw in (sim_runtime.KEY_NAMES["back"], 181, 13):
                     assert city.is_active
                     sim_runtime.push_key(raw)
                     city.run()
                 assert not city.is_active
             finally:
                 city.__del__()
-                city.__del__()
-                assert not city.is_active
+                for name in ("run", "is_active", "__del__"):
+                    assert not hasattr(city, name)
             del city
             gc.collect()
+
+        _check_game_services()
+        gc.collect()
     finally:
         sd_mp.remove(path)
         sim_runtime.set_lcd(original_lcd)
@@ -1159,50 +1379,225 @@ def _run_desktop_native_check(opts):
         sim_runtime.root = original_root
         sim_runtime.headless = original_headless
         gc.collect()
-    print("[sim-check:ok] Desktop native logic, MMBasic bridge, Ghouls run/exit, and PicoGTA render/recreation")
+    print(
+        "[sim-check:ok] Desktop native logic, MMBasic, SD streaming, game audio, HTTP cleanup, Ghouls and PicoGTA"
+    )
+
+
+def _check_game_services():
+    """Exercise native finalisers while Python scheduler dispatch is locked."""
+    import http
+    import micropython
+    import sim_ghouls
+    import sim_runtime
+    import time
+    from engine import Game
+    from ghouls import Ghouls
+    from vector import Vector
+
+    wav = "picoware/apps/games/pico_gta/assets/menu-click.wav"
+    active = Game("sound-parity", Vector(10, 10, 10))
+    sound = active.sound
+    completed = []
+
+    class Client:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    def old_game(client):
+        game = Game("old", Vector(10, 10, 10))
+        ghouls = Ghouls("simulator", "offline-test", False)
+        game.sound.play_wav(wav)
+        http._http = client
+        assert http.http_send_request("https://example.com/old")
+        assert ghouls.is_active and sim_ghouls._audio.is_playing
+
+    def trigger(replace):
+        client = Client()
+        old_game(client)
+        if not replace:
+            for i in range(256):
+                try:
+                    micropython.schedule(bool, i)
+                except RuntimeError:
+                    break
+            else:
+                raise AssertionError("could not fill scheduler queue")
+        gc.collect()
+        if replace:
+            assert http.http_send_request("https://example.com/new")
+            sound.play_wav(wav)
+        completed.append(client)
+
+    old_audio, old_network = sim_runtime.audio_mode, sim_runtime.network_mode
+    try:
+        sim_runtime.audio_mode = "silent"
+        sim_runtime.network_mode = "offline"
+        for replace in (True, False):
+            micropython.schedule(trigger, replace)
+            for _ in range(16):
+                time.sleep_ms(0)
+            assert completed.pop().closed
+            assert bool(http.http_get_http_response()) == replace
+            assert sim_ghouls._audio.is_playing == replace
+            sound.stop()
+            assert not sim_ghouls._audio.is_playing
+            http.http_deinit()
+
+        sim_runtime.audio_mode = "real"
+        for _ in range(3):
+            start = time.ticks_ms()
+            sound.play_note(440, 440, 20)
+            assert time.ticks_diff(time.ticks_ms(), start) >= 20
+            assert not sim_ghouls._temporary and not sim_ghouls._audio.is_playing
+    finally:
+        sim_runtime.audio_mode, sim_runtime.network_mode = old_audio, old_network
+        sound.stop()
+        http.http_deinit()
 
 
 def _run_c_parity_check(opts):
-    """Use the native Desktop C module and verify the bundled source is present."""
+    """Execute the bundled C programs and check their observable effects."""
     if not _module_available("c", "C"):
         print("[sim-check:skip] native C module unavailable in this interpreter")
         return
 
     import c
+    import lcd
+    import sd_mp
     import sim_runtime
+    from input_mp import Input
+    from time import ticks_diff, ticks_ms
 
+    engine = c.C()
+    if os.system('test "$(uname -sm)" = "Linux x86_64"') != 0:
+        print("[sim-check:skip] Desktop C execution check requires x86-64 Linux")
+        return
     old_root = sim_runtime.root
-    old_sd_root = sim_runtime.sd_root
-    old_apps_source = sim_runtime.apps_source
+    old_sd = sim_runtime.sd_root
     old_lcd = sim_runtime.get_lcd()
+    old_headless = sim_runtime.headless
+    # Keep generated sources and storage.c's output off the user's SD.
+    _mkdir_p(opts["sd"])
+    scratch = opts["sd"] + "/c-check-" + os.urandom(8).hex()
+    os.mkdir(scratch)
     try:
         sim_runtime.root = ROOT
-        sim_runtime.sd_root = opts["sd"]
-        sim_runtime.apps_source = opts["apps_source"]
-        _mkdir_p(opts["sd"])
-        sim_runtime.seed_sd("dev")
-        engine = c.C()
-        if not engine.is_initialized:
-            raise RuntimeError("native C engine failed to initialize")
-        if engine.run("int main(){ return 0; }") != 0:
-            raise RuntimeError("native C engine rejected a valid source")
-        if engine.run("int main(){ return 0; }") != 0:
-            raise RuntimeError("native C engine failed on repeated compilation")
-        if engine.run("int main(){ return ; broken syntax }") == 0:
-            raise RuntimeError("native C engine accepted invalid source")
-        if engine.run("int main(){ return 0; }") != 0:
-            raise RuntimeError("native C engine failed after invalid source")
+        sim_runtime.sd_root = scratch
+        sim_runtime.headless = True
+        sim_runtime._link_c_files()
+        display = lcd.LCD()
+        assert engine.is_initialized
+        assert engine.run("int main(){ return 7; }") == 7
+        assert engine.run("int main(){ return ; broken syntax }") != 0
+        assert engine.run("int main(){ return 6 * 7; }") == 42
+        assert engine.run("int main(){ float a=1.5f; float b=2.5f; return (int)(a+b); }") == 4
+        assert engine.run("int main(){ float a=1.0f; float a=2.0F; return 0; }") == -1
+        assert engine.run("int main(){ int a=6, b=3, shift=0; return (a|b)>>shift; }") == 7
+
+        # C.exec compiles the files in the supplied order as one source.
+        paths = ["values.c", "helper.c", "main.c"]
+        sd_mp.write(paths[0], "#define FACTOR 6\n")
+        sd_mp.write(paths[1], "int scale(int n){ return FACTOR * n; }\n")
+        sd_mp.write(paths[2], "int main(){ return scale(7); }\n")
+        assert engine.exec(paths) == 42
         try:
-            os.stat(sim_runtime.host_path("picoware/c/hello.c"))
+            engine.exec([paths[0], "missing.c", paths[2]])
         except OSError:
-            raise RuntimeError("bundled C example is missing from simulated SD")
+            pass
+        else:
+            raise AssertionError("C.exec accepted a missing source file")
+        assert engine.exec(tuple(paths)) == 42
+
+        frames = sim_runtime.frame_count
+        assert engine.exec("picoware/c/hello.c") == 0
+        assert sim_runtime.frame_count - frames == 180
+        assert any(display._buffer)
+        assert "Hello Picoware" in sim_runtime._recent_text
+
+        keyboard = Input()
+        try:
+            for key in (ord("A"), ord("b"), 13, 0xB5, 0xD4, ord("A"), ord("A")):
+                sim_runtime.push_key(key)
+            source = """
+                int main() {
+                    int caps, button;
+                    char c;
+                    input_get(&caps, &button, &c);
+                    if (caps != 1 || button != 7 || c != 'A') return 1;
+                    if (input_get_char(&caps) != 'b' || caps != 0) return 2;
+                    if (input_get_button() != 4) return 3;
+                    if (input_get_char(0) != 0xB5) return 4;
+                    if (input_get_char(&caps) != 0xD4 || caps != 0) return 5;
+                    // Overlapping outputs are written in caps, char, button order.
+                    input_get(&caps, 0, (char *)&caps);
+                    if (caps != 'A') return 6;
+                    input_get(&button, &button, (char *)&button);
+                    if (button != 7) return 7;
+                    if (input_get_char(0) != 255) return 8;
+                    if (input_get_button() != -1) return 9;
+                    return 0;
+                }
+            """
+            result = engine.run(source)
+            assert result == 0, ("C input check failed", result)
+
+            result = engine.run("""
+                int main() {
+                    int start = time_ms();
+                    delay_ms(10);
+                    if (time_ms() - start < 9) return 1;
+                    char *buf = (char *)malloc(64);
+                    if (!buf) return 2;
+                    int n = sprintf(buf, "%s %04d %.1f %% %c", "test", 42, 1.5, 'Z');
+                    if (n != 17) return 3;
+                    lcd_text(0, 0, buf, 0xFFFF);
+                    if (printf("%s", buf) != n) return 4;
+                    if (sprintf(buf, "%n", &n) != -1 || n != 17) return 5;
+                    n = sprintf(buf, "%.*f|%*d|%ld|%p", 2, 1.25, -4, 42, -7, (char *)0x12AB);
+                    if (n != 21) return 6;
+                    lcd_text(0, 0, buf, 0xFFFF);
+                    if (sprintf(buf, "%*.*f", 6, 2, 1.25) != 6) return 7;
+                    if (sprintf(buf, "%*d", 100000, 1) != -1) return 8;
+                    if (sprintf(buf, "%.*f", 1.5, 1.25) != -1) return 9;
+                    free(buf);
+                    return 0;
+                }
+            """)
+            assert result == 0, ("C timing/formatting check failed", result)
+            assert "test 0042 1.5 % Z" in sim_runtime._recent_text
+            assert "1.25|42  |-7|000012AB" in sim_runtime._recent_text
+
+            # Both examples finish their current frame after reading Back.
+            frames = sim_runtime.frame_count
+            sim_runtime.push_key(8)
+            assert engine.exec("picoware/c/fps.c") == 0
+            assert sim_runtime.frame_count == frames + 1
+            text = sim_runtime._recent_text[-1]
+            assert text.startswith("Frames per second ") and float(text.split()[-1]) >= 0
+            sim_runtime.push_key(8)
+            assert engine.exec("picoware/c/fire-effect.c") == 0
+            assert any(display._buffer)
+        finally:
+            keyboard.deinit()
+
+        start = ticks_ms()
+        assert engine.exec("picoware/c/storage.c") == 0
+        assert ticks_diff(ticks_ms(), start) >= 990, "storage.c skipped delay_ms"
+        assert sd_mp.read("c-test.txt") == b"Hello, World!"
+        assert "File created and written successfully." in sim_runtime._recent_text
+        assert engine.exec("picoware/c/storage.c") == 0
+        assert "Hello, World!" in sim_runtime._recent_text
     finally:
+        _remove_tree(scratch)
         sim_runtime.set_lcd(old_lcd)
+        sim_runtime.headless = old_headless
         sim_runtime.root = old_root
-        sim_runtime.sd_root = old_sd_root
-        sim_runtime.apps_source = old_apps_source
+        sim_runtime.sd_root = old_sd
         gc.collect()
-    print("[sim-check:ok] native C module and bundled C example")
+    print("[sim-check:ok] C return values, multi-file execution, LCD, input, timing, formatting, FPS, fire and SD readback")
 
 
 def _run_ir_parity_check():
@@ -1339,7 +1734,7 @@ def _run_duplicate_app_link_check(opts):
     probe = opts["sd"] + "/sim-duplicate-link-check"
     source_py = probe + "/source-py"
     source_mpy = probe + "/source-mpy"
-    destination = probe + "/apps"
+    destination = probe + "/picoware/apps"
     _mkdir_p(source_py)
     _mkdir_p(source_mpy)
     _mkdir_p(destination)
@@ -1368,19 +1763,12 @@ def _run_duplicate_app_link_check(opts):
         _remove_tree(probe)
         raise RuntimeError("simulator case-duplicate fixture setup failed")
     sim_runtime._link_app_files_into(source_py, destination)
-    case_entries = [name for name in os.listdir(destination)
-                    if name.lower() == "caseapp.py"]
+    case_entries = [
+        name for name in os.listdir(destination) if name.lower() == "caseapp.py"
+    ]
     if case_entries != ["CaseApp.py"]:
         _remove_tree(probe)
         raise RuntimeError("simulator case-insensitive app duplicate was not removed")
-    merged_names = []
-    seen_names = {}
-    sd_mp._append_unique_names(
-        merged_names, seen_names, ["caseApp.py", "CaseApp.py"]
-    )
-    if merged_names != ["CaseApp.py"]:
-        _remove_tree(probe)
-        raise RuntimeError("simulator FAT directory view exposed case duplicates")
     status = os.system(
         "ln -sf "
         + _quote(source_mpy + "/ManagedApp.mpy")
@@ -1390,9 +1778,7 @@ def _run_duplicate_app_link_check(opts):
     if status != 0:
         _remove_tree(probe)
         raise RuntimeError("simulator duplicate-link fixture setup failed")
-    sim_runtime._link_app_files_into(
-        source_mpy, destination, skip_if_py_exists=True
-    )
+    sim_runtime._link_app_files_into(source_mpy, destination, skip_if_py_exists=True)
     entries = os.listdir(destination)
     if "ManagedApp.mpy" in entries:
         _remove_tree(probe)
@@ -1405,7 +1791,26 @@ def _run_duplicate_app_link_check(opts):
     if local_contents != "local compiled app\n":
         _remove_tree(probe)
         raise RuntimeError("simulator duplicate cleanup removed a local .mpy app")
-    _remove_tree(probe)
+    old_sd, old_source = sim_runtime.sd_root, sim_runtime.apps_source
+    try:
+        sim_runtime.sd_root, sim_runtime.apps_source = probe, source_mpy
+        case_names = [
+            name
+            for name in sd_mp.list_directory("source-py")
+            if name.lower() == "caseapp.py"
+        ]
+        assert case_names == ["CaseApp.py"]
+        path = "picoware/apps/LocalApp.mpy"
+        assert sd_mp.read(path) == b"local compiled app\n"
+        assert sd_mp.get_file_size(path) == len(b"local compiled app\n")
+        assert "LocalApp.mpy" in sd_mp.list_directory("picoware/apps")
+        sd_mp.remove(path)
+        assert not sd_mp.exists(path)
+        assert "LocalApp.mpy" not in sd_mp.list_directory("picoware/apps")
+        assert not sd_mp.exists("picoware/apps/ManagedApp.mpy")
+    finally:
+        sim_runtime.sd_root, sim_runtime.apps_source = old_sd, old_source
+        _remove_tree(probe)
     print("[sim-check:ok] duplicate managed apps pruned, local .mpy preserved")
 
 
@@ -1471,7 +1876,9 @@ def _run_keyboard_background_check():
     assert received == [ord("a"), ord("b"), ord("e")]
     assert picoware_keyboard.get_key_nonblocking() is None
     picoware_keyboard.deinit()
-    print("[sim-check:ok] picocalc keyboard callbacks, empty reads, teardown, and reinit")
+    print(
+        "[sim-check:ok] picocalc keyboard callbacks, empty reads, teardown, and reinit"
+    )
 
 
 def _run_lcd_parity_check():
@@ -1506,8 +1913,12 @@ def _run_lcd_parity_check():
         raise RuntimeError("simulator LCD polygon fill mismatch")
     _run_polygon_parity_check(display)
     display.deinit()
-    for operation, args in ((display.deinit, ()), (display._clear, (0,)),
-                            (display.swap, ()), (display.set_brightness, (50,))):
+    for operation, args in (
+        (display.deinit, ()),
+        (display._clear, (0,)),
+        (display.swap, ()),
+        (display.set_brightness, (50,)),
+    ):
         try:
             operation(*args)
         except ValueError as error:
@@ -1515,7 +1926,9 @@ def _run_lcd_parity_check():
                 raise
         else:
             raise RuntimeError("simulator LCD accepted an operation after deinit")
-    print("[sim-check:ok] lcd brightness RGB LED bytearray inversion alpha triangle polygon")
+    print(
+        "[sim-check:ok] lcd brightness RGB LED bytearray inversion alpha triangle polygon"
+    )
 
 
 def _run_polygon_parity_check(display):
@@ -1542,8 +1955,15 @@ def _run_polygon_parity_check(display):
             raise RuntimeError("simulator polygon bottom edge must be excluded")
 
     display._clear(0)
-    display._fill_polygon(((display.width - 2, 1), (display.width + 5, 1),
-                           (display.width + 5, 4), (display.width - 2, 4)), 0xFFFF)
+    display._fill_polygon(
+        (
+            (display.width - 2, 1),
+            (display.width + 5, 1),
+            (display.width + 5, 4),
+            (display.width - 2, 4),
+        ),
+        0xFFFF,
+    )
     if display._get_pixel(display.width - 1, 2) != 0xFFFF or display._get_pixel(0, 2):
         raise RuntimeError("simulator polygon clipping mismatch")
 
@@ -1563,7 +1983,9 @@ def _run_polygon_parity_check(display):
             for method in (display._polygon, display._fill_polygon):
                 display._clear(0)
                 method(points, 0xFFFF)
-                if display._get_pixel(corner, corner) != 0xFFFF or display._get_pixel(2, 2):
+                if display._get_pixel(corner, corner) != 0xFFFF or display._get_pixel(
+                    2, 2
+                ):
                     raise RuntimeError("simulator polygon scaling mismatch")
     finally:
         display.set_scaling(1, 1, False)
@@ -1608,7 +2030,10 @@ def _run_flipper_keyboard_preview_check():
             width, height = dimensions
             assert draw.scale(320, 320) == dimensions
             assert draw.scale(22, 48) == (int(22 * width / 320), int(48 * height / 320))
-            assert draw.scale(-22, -48) == (int(-22 * width / 320), int(-48 * height / 320))
+            assert draw.scale(-22, -48) == (
+                int(-22 * width / 320),
+                int(-48 * height / 320),
+            )
             assert draw.scale(0, 0, 0, 0) == (0, 0)
             assert draw.scale(64, 32, 128, 64) == (width // 2, height // 2)
             assert isinstance(draw.scale_x(22), int)
@@ -1641,6 +2066,7 @@ def _run_flipper_keyboard_preview_check():
 
         touch = TouchProbe()
         keyboard = Keyboard(draw, _KeyboardManagerProbe(touch))
+
         # Exercise the shared keyboard event loop, including release unlatching.
         def tap_key(character):
             for row, keys in enumerate(keyboard.ROWS):
@@ -1680,7 +2106,7 @@ def _run_flipper_keyboard_preview_check():
         assert all(draw._get_pixel(right, y) == 0xFFFF for y in range(top, bottom + 1))
         assert draw._get_pixel(left + 1, bottom - 1) == 0
         # Check real pixels, not just submitted text: unscaled keys were offscreen.
-        assert any(draw._buffer[32 * draw.width * 2:])
+        assert any(draw._buffer[32 * draw.width * 2 :])
         for x, y in ((124, 0), (0, 57), (-1, 0)):
             draw._clear(0)
             draw._text(x, y, "A", 0xFFFF)
@@ -1708,7 +2134,9 @@ def _run_flipper_keyboard_preview_check():
         sim_runtime.headless = original_headless
         sim_runtime.set_lcd(original_lcd)
         gc.collect()
-    print("[sim-check:ok] touch keyboard hold/release/backspace, layout scaling, and Flipper pixels")
+    print(
+        "[sim-check:ok] touch keyboard hold/release/backspace, layout scaling, and Flipper pixels"
+    )
 
 
 def _run_uart_parity_check():
@@ -1745,11 +2173,12 @@ def _run_uart_parity_check():
 
 
 def _run_engine_parity_check():
-    """Exercise the latest Level and Sprite3D native API additions."""
+    """Exercise native game state, level scenery and Sprite3D rendering."""
     import sd_mp
     import sim_runtime
     import ustruct
     from engine import Game, Level, Sprite3D
+    from picoware.engine.scenery import Scenery
     from picoware.gui.draw import Draw
     from picoware.system.vector import Vector
 
@@ -1792,16 +2221,36 @@ def _run_engine_parity_check():
             if not loaded.to_path(roundtrip):
                 raise RuntimeError("simulator Sprite3D round-trip write failed")
             record = sd_mp.read(roundtrip, 0, 0)
-            if (len(record) != 40 or ustruct.unpack_from("<9f", record) != vertices
-                    or ustruct.unpack_from("<H", record, 36)[0] != 0x07E0
-                    or bool(record[38]) != wireframe):
-                raise RuntimeError("simulator Sprite3D round-trip data/wireframe mismatch")
+            if (
+                len(record) != 40
+                or ustruct.unpack_from("<9f", record) != vertices
+                or ustruct.unpack_from("<H", record, 36)[0] != 0x07E0
+                or bool(record[38]) != wireframe
+            ):
+                raise RuntimeError(
+                    "simulator Sprite3D round-trip data/wireframe mismatch"
+                )
         sim_runtime.headless = True
         draw = Draw()
         game = Game("sim-parity", Vector(10, 10, 10))
+        assert game.should_stop is False
+        game.should_stop = True
+        assert game.should_stop is True
+        game.set_should_stop(False)
+        assert game.should_stop is False
         position = Vector(0, 0, 0)
         direction = Vector(1, 0, 0)
         level = Level("sim-parity", Vector(10, 10, 10), game)
+        scenery = level.scenery
+        assert isinstance(scenery, Scenery) and scenery.count == 0
+        assert scenery.reserve(1) and scenery.add(1, 2)
+        assert not scenery.add(3, 4)
+        assert scenery.reserve(2) and scenery.add(3, 4)
+        assert level.scenery.count == 2
+        scenery.clear()
+        assert scenery.count == 0 and scenery.add(5, 6)
+        scenery.release()
+        assert scenery.count == 0 and not scenery.add(7, 8)
 
         def render(source, wireframe=False):
             draw._clear(0)
@@ -1821,7 +2270,9 @@ def _run_engine_parity_check():
             level.set_shadow_color(color)
             level.set_light_direction(*light_direction)
             if render(roundtrip) != plain:
-                raise RuntimeError("native file-backed sprite unexpectedly drew a shadow")
+                raise RuntimeError(
+                    "native file-backed sprite unexpectedly drew a shadow"
+                )
     finally:
         draw = None
         sim_runtime.set_lcd(original_lcd)
@@ -1829,7 +2280,7 @@ def _run_engine_parity_check():
         sd_mp.remove(path)
         sd_mp.remove(roundtrip)
         gc.collect()
-    print("[sim-check:ok] engine Level and Sprite3D parity")
+    print("[sim-check:ok] Game.should_stop, Level.scenery and Sprite3D parity")
 
 
 def _run_texture_parity_check():
@@ -1847,7 +2298,7 @@ def _run_texture_parity_check():
             assert not sprite.has_texture
             assert sprite.add_triangle(3, 0, -1, 3, 0, 1, 3, 2, 0, 0xFFFF, False)
             assert sprite.get_triangle_uvs(0) is None
-            uvs = (0., 0., 1., 0., 0.5, 1.)
+            uvs = (0.0, 0.0, 1.0, 0.0, 0.5, 1.0)
             sd_mp.write(uv_path, ustruct.pack("<6f", *uvs))
             assert sprite.from_uv_path(uv_path)
             assert sprite.get_triangle_uvs(0) == uvs
@@ -1858,8 +2309,10 @@ def _run_texture_parity_check():
             for enabled in (False, True):
                 sprite.set_depth_sort_enabled(enabled)
                 assert sprite.depth_sort_enabled == enabled
-            for colors in ((0xF800, 0x07E0, 0x001F, 0xFFFF),
-                           (0x001F, 0xFFFF, 0xF800, 0x07E0)):
+            for colors in (
+                (0xF800, 0x07E0, 0x001F, 0xFFFF),
+                (0x001F, 0xFFFF, 0xF800, 0x07E0),
+            ):
                 data = ustruct.pack("<4H", *colors)
                 sd_mp.write(texture_path, data)
                 assert sprite.from_texture_path(texture_path, 2, 2)
@@ -1875,7 +2328,9 @@ def _run_texture_parity_check():
     finally:
         sd_mp.remove(uv_path)
         sd_mp.remove(texture_path)
-    print("[sim-check:ok] native Sprite3D textures, UVs, replacement, and invalid assets")
+    print(
+        "[sim-check:ok] native Sprite3D textures, UVs, replacement, and invalid assets"
+    )
 
 
 def _run_billboard_parity_check():
@@ -1885,7 +2340,7 @@ def _run_billboard_parity_check():
     from engine import Game, Level
     from picoware.engine.engine import GameEngine as Engine
     from picoware.engine.billboard import Billboard
-    from picoware.engine.entity import Entity
+    from picoware.engine.entity import ENTITY_TYPE_ENEMY, Entity
     from picoware.engine.image import Image
     from picoware.gui.draw import Draw
     from picoware.system.vector import Vector
@@ -1923,7 +2378,8 @@ def _run_billboard_parity_check():
         rejects(lambda: asset.set_counts(0, 2))
         game = Game("billboard-parity", Vector(10, 10, 10), 0xFFFF, 0x001F)
         level = Level("billboard-parity", Vector(10, 10, 10), game)
-        entity = Entity("billboard", 0, Vector(4, 0, 0), Vector(1, 1, 1))
+        # A player would move the first-person camera to the billboard.
+        entity = Entity("billboard", ENTITY_TYPE_ENEMY, Vector(4, 0, 0), Vector(1, 1, 1))
         entity.set_billboard(asset, 2.0)
         level.entity_add(entity)
         # A borrowed current level avoids transferring ownership of its wrapper.
@@ -1946,7 +2402,9 @@ def _run_billboard_parity_check():
                         if mask & (128 >> pixel):
                             expected = color
                     if draw._framebuffer.pixel(x, y) != expected:
-                        raise RuntimeError("native billboard pixels/pose/mask/copy mismatch")
+                        raise RuntimeError(
+                            "native billboard pixels/pose/mask/copy mismatch"
+                        )
 
         verify(0, 0xF800, 144)
         verify(1, 0x07E0, 96)
@@ -1973,7 +2431,9 @@ def _run_billboard_parity_check():
         picoware_boards.get_current_display_size = original_size
         sim_runtime.set_lcd(original_lcd)
         sim_runtime.headless = original_headless
-    print("[sim-check:ok] native Billboard pixels, poses, masks, and owned image copies")
+    print(
+        "[sim-check:ok] native Billboard pixels, poses, masks, and owned image copies"
+    )
 
 
 def _run_font_parity_check():
@@ -2010,7 +2470,11 @@ def _run_mjs_display_size_check():
         sim_runtime.headless = True
         js = mjs.MJS()
         js.run('let draw = import("draw");')
-        for board_id in (boards.BOARD_DESKTOP, boards.BOARD_CARDPUTER, boards.BOARD_PICO_DUO):
+        for board_id in (
+            boards.BOARD_DESKTOP,
+            boards.BOARD_CARDPUTER,
+            boards.BOARD_PICO_DUO,
+        ):
             boards.BOARD_ID = board_id
             screen = lcd.LCD()
             assert js.run("draw.size.width;") == screen.width
@@ -2029,26 +2493,30 @@ def _run_mjs_lifecycle_check():
     js = mjs.MJS()
     for cycle in range(3):
         js.run('let draw = import("draw");')
-        assert js.run('draw.size.width;') > 0
-        js.run('let game = import("game", "parity", {x: 32, y: 32, z: 0}, "0xFFFF", "0x0000");')
+        assert js.run("draw.size.width;") > 0
+        js.run(
+            'let game = import("game", "parity", {x: 32, y: 32, z: 0}, "0xFFFF", "0x0000");'
+        )
         js.run('let level = import("level", "room", {x: 32, y: 32, z: 0}, game);')
         assert js.run('game.get("currentLevel");') is None
         assert js.run('game.get("isActive");') is False
-        assert js.run('game.levelAdd(level);') is True
+        assert js.run("game.levelAdd(level);") is True
         # Releasing the transferred wrapper must leave the game's level alive.
-        js.run('level.destroy();')
-        assert js.run('game.start();') is True
+        js.run("level.destroy();")
+        assert js.run("game.start();") is True
         assert js.run('game.get("isActive");') is True
         assert js.run('game.get("currentLevel").get("name");') == "room"
-        assert js.run('game.update();') is True
-        assert js.run('game.render();') is True
-        assert js.run('game.stop();') is True
+        assert js.run("game.update();") is True
+        assert js.run("game.render();") is True
+        assert js.run("game.stop();") is True
         assert js.run('game.get("isActive");') is False
         assert js.run('game.get("currentLevel");') is None
-        js.run('game.destroy();')
+        js.run("game.destroy();")
         assert js.reset() is None
-        assert js.run('40 + 2;') == 42
-    print("[sim-check:ok] JS level registration, ownership transfer, game lifecycle, repeated reset")
+        assert js.run("40 + 2;") == 42
+    print(
+        "[sim-check:ok] JS level registration, ownership transfer, game lifecycle, repeated reset"
+    )
 
 
 def _run_ble_http_parity_check():
@@ -2066,44 +2534,59 @@ def _run_ble_http_parity_check():
     sim_runtime.bluetooth_mode = "virtual"
     try:
         for width in (1, 7, 20):
-            peer = BLEHTTPPeer({
-                "https://fixture.invalid/status": b'{"ok":true}',
-                "https://fixture.invalid/search?q=[PING]": b'query fixture',
-            }, timeout_ms=20)
+            peer = BLEHTTPPeer(
+                {
+                    "https://fixture.invalid/status": b'{"ok":true}',
+                    "https://fixture.invalid/search?q=[PING]": b"query fixture",
+                },
+                timeout_ms=20,
+            )
             commands = (
-                (b'[WIFI/SAVE]{"ssid":"Picoware-Sim","password":"literal [PING] and }"}', b"[WIFI/CONNECTED]"),
-                (b'[GET]https://fixture.invalid/status\n', b'{"ok":true}'),
-                (b'[GET/HTTP]{"url":"https://fixture.invalid/status"}\n', b'{"ok":true}'),
-                (b'[GET]https://fixture.invalid/search?q=[PING]\n', b'query fixture'),
-                (b'[WIFI/SAVE]{bad}', b"[ERROR]"),
-                (b'[PING]\n', b"[PONG]"),
+                (
+                    b'[WIFI/SAVE]{"ssid":"Picoware-Sim","password":"literal [PING] and }"}',
+                    b"[WIFI/CONNECTED]",
+                ),
+                (b"[GET]https://fixture.invalid/status\n", b'{"ok":true}'),
+                (
+                    b'[GET/HTTP]{"url":"https://fixture.invalid/status"}\n',
+                    b'{"ok":true}',
+                ),
+                (b"[GET]https://fixture.invalid/search?q=[PING]\n", b"query fixture"),
+                (b"[WIFI/SAVE]{bad}", b"[ERROR]"),
+                (b"[PING]\n", b"[PONG]"),
             )
             for command, expected in commands:
                 replies = []
                 for offset in range(0, len(command), width):
-                    reply = peer.reply(command[offset:offset + width])
+                    reply = peer.reply(command[offset : offset + width])
                     if reply:
                         replies.append(reply)
                 assert len(replies) == 1 and expected in replies[0], (command, replies)
-            for partial in (b'[GET]https://fixture.invalid/', b'[WIFI/SAVE]{',
-                            b'[WIFI/SAVE]{"ssid":"unfinished'):
+            for partial in (
+                b"[GET]https://fixture.invalid/",
+                b"[WIFI/SAVE]{",
+                b'[WIFI/SAVE]{"ssid":"unfinished',
+            ):
                 assert peer.reply(partial) is None
                 sleep_ms(21)
-                assert peer.reply(b'[PI') is None
-                assert b'[PONG]' in peer.reply(b'NG]')
+                assert peer.reply(b"[PI") is None
+                assert b"[PONG]" in peer.reply(b"NG]")
                 assert peer.reply(partial) is None
                 peer.reset()
-                assert b'[PONG]' in peer.reply(b'[PING]')
-            assert peer.reply(b'\r\n') is None
-            assert b'[ERROR]' in peer.reply(b'[GET]' + b'x' * 8192)
+                assert b"[PONG]" in peer.reply(b"[PING]")
+            assert peer.reply(b"\r\n") is None
+            assert b"[ERROR]" in peer.reply(b"[GET]" + b"x" * 8192)
             peer.reset()
-            assert b'[PONG]' in peer.reply(b'[PING]')
+            assert b"[PONG]" in peer.reply(b"[PING]")
         for role in (WiFiBLE.RECEIVER, WiFiBLE.SENDER):
             bt = Bluetooth()
-            peer = BLEHTTPPeer({
-                "https://fixture.invalid/status": b'{"ok":true}',
-                "https://fixture.invalid/search?q=[PING]": b'query fixture',
-            }, timeout_ms=20)
+            peer = BLEHTTPPeer(
+                {
+                    "https://fixture.invalid/status": b'{"ok":true}',
+                    "https://fixture.invalid/search?q=[PING]": b"query fixture",
+                },
+                timeout_ms=20,
+            )
             bt._ble.sim_set_command_peer(peer.reply)
             if role == WiFiBLE.RECEIVER:
                 assert bt.register()
@@ -2116,9 +2599,9 @@ def _run_ble_http_parity_check():
             assert wifi.ping() and http.ping() and wifi.ping()
             # Exercise malformed request recovery through actual BLE callbacks.
             send = bt.send if role == WiFiBLE.RECEIVER else bt.write
-            assert send(b'[WIFI/SAVE]{bad}')
+            assert send(b"[WIFI/SAVE]{bad}")
             assert wifi.ping()
-            assert send(b'[GET]https://fixture.invalid/unfinished')
+            assert send(b"[GET]https://fixture.invalid/unfinished")
             sleep_ms(21)
             assert http.ping()
             # A malformed quoted SSID reaches the real client's timeout path.
@@ -2151,7 +2634,9 @@ def _run_ble_http_parity_check():
     finally:
         sim_runtime.network_mode = old_network
         sim_runtime.bluetooth_mode = old_bluetooth
-    print("[sim-check:ok] BLE fragmentation, malformed/partial recovery, roles, GET, send failure, timeout")
+    print(
+        "[sim-check:ok] BLE fragmentation, malformed/partial recovery, roles, GET, send failure, timeout"
+    )
 
 
 def _run_scripts_fixture_check(opts):
@@ -2168,9 +2653,11 @@ def _run_scripts_fixture_check(opts):
         path = opts["sd"].rstrip("/") + "/picoware/scripts/" + name
         with open(path, "r") as handle:
             contents = handle.read()
-        if ("draw.size.width" not in contents
-                or "engine.runAsync(false)" not in contents
-                or "game.levelAdd(level)" not in contents):
+        if (
+            "draw.size.width" not in contents
+            or "engine.runAsync(false)" not in contents
+            or "game.levelAdd(level)" not in contents
+        ):
             raise RuntimeError("bundled JS game fixture is missing: " + name)
     print("[sim-check:ok] bundled JavaScript scripts fixture")
 
@@ -2182,16 +2669,25 @@ def _run_board_parity_check():
     with open(MICROPYTHON_DIR + "/picoware_boards/picoware_boards.h") as source:
         for line in source:
             fields = line.split()
-            if (len(fields) == 3 and fields[0] == "#define"
-                    and fields[1].startswith("BOARD_")
-                    and not fields[1].startswith("BOARD_HAS_")
-                    and fields[2].isdigit()):
+            if (
+                len(fields) == 3
+                and fields[0] == "#define"
+                and fields[1].startswith("BOARD_")
+                and not fields[1].startswith("BOARD_HAS_")
+                and fields[2].isdigit()
+            ):
                 assert getattr(boards, fields[1]) == int(fields[2]), fields[1]
     p4 = boards.BOARD_PICOCALC_ESP32_P4
     assert boards.get_name(p4) == "PicoCalc - ESP32-P4"
     assert boards.get_display_size(p4) == (320, 320)
-    for capability in (boards.has_psram, boards.has_sd_card, boards.has_wifi,
-                       boards.has_audio, boards.has_bluetooth, boards.has_keyboard):
+    for capability in (
+        boards.has_psram,
+        boards.has_sd_card,
+        boards.has_wifi,
+        boards.has_audio,
+        boards.has_bluetooth,
+        boards.has_keyboard,
+    ):
         assert capability(p4)
     assert not boards.has_touch(p4)
     picocalc_ids = (
@@ -2205,9 +2701,12 @@ def _run_board_parity_check():
     if boards.BOARD_HAS_PICOCALC != int(boards.BOARD_ID in picocalc_ids):
         raise RuntimeError("simulator PicoCalc capability mismatch")
     audio_ids = picocalc_ids + (
-        boards.BOARD_CARDPUTER, boards.BOARD_POOM,
-        boards.BOARD_WAVESHARE_2_06, boards.BOARD_WAVESHARE_C6_2_06,
-        boards.BOARD_WAVESHARE_C5_3_5, boards.BOARD_DESKTOP,
+        boards.BOARD_CARDPUTER,
+        boards.BOARD_POOM,
+        boards.BOARD_WAVESHARE_2_06,
+        boards.BOARD_WAVESHARE_C6_2_06,
+        boards.BOARD_WAVESHARE_C5_3_5,
+        boards.BOARD_DESKTOP,
     )
     for board_id in range(boards.BOARD_PICOCALC_ESP32_P4 + 1):
         assert boards.has_audio(board_id) == (board_id in audio_ids)
@@ -2282,7 +2781,6 @@ def _run_gpio_buttons_check():
 
     original_keys = sim_runtime._keys
     original_board = sim_runtime.board
-    original_id = input_module.BOARD_ID
     original_has_touch = input_module.BOARD_HAS_TOUCH
     original_native_touch = picoware_boards.BOARD_HAS_TOUCH
     original_profile = picoware_boards.BOARD_ID
@@ -2296,12 +2794,11 @@ def _run_gpio_buttons_check():
         sim_runtime._keys = []
         sim_runtime.clear_touch()
         sim_runtime.board = "waveshare-2.06"
-        input_module.BOARD_ID = picoware_boards.BOARD_WAVESHARE_2_06
         input_module.BOARD_HAS_TOUCH = 1
-        picoware_boards.BOARD_ID = boards.BOARD_ID = input_module.BOARD_ID
+        picoware_boards.BOARD_ID = picoware_boards.BOARD_WAVESHARE_2_06
+        boards.BOARD_ID = picoware_boards.BOARD_ID
         sim_runtime.headless = True
         picoware_boards.BOARD_HAS_TOUCH = 1
-        gpio_buttons.init()
         inp = input_module.Input()
         assert inp.point == (0, 0)
         for _ in range(2):
@@ -2312,14 +2809,69 @@ def _run_gpio_buttons_check():
             assert inp.point == (205, 251)
             sim_runtime.clear_touch()
             assert inp.button == buttons.BUTTON_NONE and inp.point == (0, 0)
+        # Exercise the SDL event parser, including held-key release.
+        saved_held = sim_runtime._held_keys, sim_runtime._held_key_order
+        saved_record = sim_runtime.record_path
+        try:
+            sim_runtime._held_keys, sim_runtime._held_key_order = {}, []
+            sim_runtime.record_path = ""
+            for code, expected in ((8, buttons.BUTTON_BACK), (13, buttons.BUTTON_CENTER)):
+                events = "down %d 0\ndown %d 1\nup %d 0\n" % (code, code, code)
+                sim_runtime._apply_viewer_keys(events)
+                assert inp.button == expected and inp.button == buttons.BUTTON_NONE
+                assert not sim_runtime.is_key_held(code)
+                picoware_boards.BOARD_ID = picoware_boards.BOARD_WAVESHARE_C6_2_06
+                sim_runtime._apply_viewer_keys(events)
+                assert inp.button == expected and inp.button == expected
+                picoware_boards.BOARD_ID = picoware_boards.BOARD_WAVESHARE_2_06
+        finally:
+            picoware_boards.BOARD_ID = picoware_boards.BOARD_WAVESHARE_2_06
+            sim_runtime._held_keys, sim_runtime._held_key_order = saved_held
+            sim_runtime.record_path = saved_record
+
+        # Check the S3 repeat boundary without depending on host scheduling.
+        old_ticks = sim_runtime._ticks_ms
+        try:
+            now = 1000
+            sim_runtime._ticks_ms = lambda: now
+            sim_runtime.set_touch_point(205, 60, notify=False)
+            sim_runtime._keys = [8, 13]
+            assert gpio_buttons.key_available()
+            assert inp.button == buttons.BUTTON_BACK and inp.point == (0, 0)
+            assert inp.button == buttons.BUTTON_CENTER and inp.point == (0, 0)
+            assert inp.button == buttons.BUTTON_UP
+            sim_runtime.push_key(8)
+            assert inp.button == buttons.BUTTON_BACK
+            assert inp.point == (205, 60)
+            sim_runtime.push_key(13)
+            assert inp.button == buttons.BUTTON_CENTER and inp.point == (0, 0)
+            now += 99
+            assert inp.button == buttons.BUTTON_NONE
+            sim_runtime.set_touch_point(205, 442, notify=False)
+            now += 1
+            assert inp.button == buttons.BUTTON_DOWN
+            assert inp.button == buttons.BUTTON_NONE
+            now += 100
+            assert inp.button == buttons.BUTTON_DOWN
+            sim_runtime.clear_touch()
+            assert inp.button == buttons.BUTTON_NONE
+            sim_runtime.set_touch_point(205, 60, notify=False)
+            assert inp.button == buttons.BUTTON_UP
+            sim_runtime.clear_touch()
+            assert inp.button == buttons.BUTTON_NONE
+        finally:
+            sim_runtime._ticks_ms = old_ticks
         keyboard = Keyboard(Draw(), _KeyboardManagerProbe(inp))
+        assert keyboard.input_manager is inp
 
         def touch_key(character):
             for row, keys in enumerate(keyboard.ROWS):
                 for col, key in enumerate(keys):
                     if key.normal == character:
                         x, y, width, height = keyboard._key_rects[row][col]
-                        sim_runtime.set_touch_point(x + width // 2, y + height // 2, notify=False)
+                        sim_runtime.set_touch_point(
+                            x + width // 2, y + height // 2, notify=False
+                        )
                         return
             raise AssertionError("missing touch key")
 
@@ -2349,8 +2901,13 @@ def _run_gpio_buttons_check():
                 inp.reset()
                 sim_runtime._keys = [code]
                 if poll_first:
-                    if not gpio_buttons.key_available() or not gpio_buttons.key_available():
-                        raise RuntimeError("simulator GPIO press was lost while polling")
+                    if (
+                        not gpio_buttons.key_available()
+                        or not gpio_buttons.key_available()
+                    ):
+                        raise RuntimeError(
+                            "simulator GPIO press was lost while polling"
+                        )
                     assert inp.point == (0, 0)
                     if sim_runtime.peek_key() != code:
                         raise RuntimeError("touch consumed a GPIO key")
@@ -2375,7 +2932,6 @@ def _run_gpio_buttons_check():
             inp.__del__()
         gpio_buttons.deinit()
         picoware_boards.BOARD_HAS_TOUCH = original_native_touch
-        input_module.BOARD_ID = original_id
         input_module.BOARD_HAS_TOUCH = original_has_touch
         picoware_boards.BOARD_ID = original_profile
         boards.BOARD_ID = original_shared
@@ -2384,7 +2940,9 @@ def _run_gpio_buttons_check():
         sim_runtime.board = original_board
         sim_runtime._keys = original_keys
         sim_runtime.set_touch_point(*original_touch, original_gesture, False)
-    print("[sim-check:ok] Waveshare Input GPIO polling, touch press/hold/release, and mixed keys")
+    print(
+        "[sim-check:ok] Waveshare S3 GPIO priority, 100 ms touch repeat, release and mixed keys"
+    )
 
 
 def _run_touch_check():
@@ -2449,7 +3007,9 @@ def _run_touch_check():
                     )
     finally:
         sim_runtime.board = original_board
-    print("[sim-check:ok] touch layout crowpanel waveshare-2.06 pancake waveshare-c5-3.5 v8")
+    print(
+        "[sim-check:ok] touch layout crowpanel waveshare-2.06 pancake waveshare-c5-3.5 v8"
+    )
 
 
 def _run_v8_battery_check():
@@ -2884,7 +3444,9 @@ def _run_mjs_check(opts=None):
                 raise RuntimeError("simulator mjs WebSocket stop failed")
 
         js.run('log("native mjs log");')
-        print("[sim-check:ok] mjs native/shim battery video settings storage HTTP WebSocket LCD logging")
+        print(
+            "[sim-check:ok] mjs native/shim battery video settings storage HTTP WebSocket LCD logging"
+        )
     finally:
         try:
             for path in test_paths:
@@ -2909,7 +3471,11 @@ def _write_error_file(path, exc):
             try:
                 import sim_runtime
 
-                handle.write("View: " + str(getattr(sim_runtime, "_current_view_name", "")) + "\n")
+                handle.write(
+                    "View: "
+                    + str(getattr(sim_runtime, "_current_view_name", ""))
+                    + "\n"
+                )
             except Exception:
                 pass
             handle.write("\n")
@@ -2941,7 +3507,12 @@ def _relaunch_self(reset_sd=False):
         args.append(_quote(str(arg)))
     if reset_sd and "--reset-sd" not in sys.argv:
         args.append("--reset-sd")
-    cmd = _interpreter_command() + " " + " ".join(args) + " >/tmp/picoware-sim-restart.log 2>&1 &"
+    cmd = (
+        _interpreter_command()
+        + " "
+        + " ".join(args)
+        + " >/tmp/picoware-sim-restart.log 2>&1 &"
+    )
     os.system(cmd)
 
 
@@ -3043,7 +3614,10 @@ def main():
 
     viewer_frame = ""
     viewer_keys = ""
-    if opts["viewer"]:
+    if opts["viewer_dir"]:
+        viewer_frame = opts["viewer_dir"] + "/frame.rgb565"
+        viewer_keys = opts["viewer_dir"] + "/keys.txt"
+    elif opts["viewer"]:
         viewer_frame, viewer_keys = _start_viewer(opts)
 
     import sim_runtime

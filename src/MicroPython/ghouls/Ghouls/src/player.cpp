@@ -65,7 +65,7 @@ void Player::collision(Entity *other, Game *game)
         {
             if (ghoulsGame)
             {
-                Sound *sound = ghoulsGame->getGameSound();
+                Sound *sound = game->getSound();
                 if (sound)
                 {
                     sound->playWAV(ASSETS_FOLDER "ghouls-growl-loud.wav");
@@ -103,7 +103,7 @@ void Player::collision(Entity *other, Game *game)
         }
         if (soundToggle == ToggleOn && ghoulsGame)
         {
-            Sound *sound = ghoulsGame->getGameSound();
+            Sound *sound = game->getSound();
             if (sound)
             {
                 sound->playWAV(ASSETS_FOLDER "weapon-pickup.wav");
@@ -215,7 +215,7 @@ void Player::drawGameLocalView(Draw *canvas)
             {
                 if (pendingStatsUpdate)
                 {
-                    Sound *sound = ghoulsGame->getGameSound();
+                    Sound *sound = engine->getGame()->getSound();
                     if (sound)
                     {
                         sound->stop();
@@ -259,9 +259,10 @@ void Player::drawGameOnlineView(Draw *canvas)
 {
     if (shouldLeaveGame())
     {
-        if (pendingStatsUpdate)
+        if (pendingStatsUpdate && ghoulsGame)
         {
-            Sound *sound = ghoulsGame->getGameSound();
+            Game *game = ghoulsGame->getGame();
+            Sound *sound = game ? game->getSound() : nullptr;
             if (sound)
             {
                 sound->stop();
@@ -498,7 +499,8 @@ void Player::drawGameOnlineView(Draw *canvas)
                 if (og && og->current_level)
                 {
                     Camera *cam = og->getCamera();
-                    Vector ss = og->draw->getDisplaySize(); // 128 x 64
+                    Draw *draw = og->getDraw();
+                    Vector ss = draw->getDisplaySize(); // 128 x 64
                     float vh = cam->height;
                     int entityCount = og->current_level->getEntityCount();
                     for (int i = 0; i < entityCount; i++)
@@ -531,8 +533,8 @@ void Player::drawGameOnlineView(Draw *canvas)
                         int ty = (int)sy;
                         if (tx < 0)
                             tx = 0;
-                        og->draw->setFont(FONT_SIZE_SMALL);
-                        og->draw->text(tx, ty, ent->name);
+                        draw->setFont(FONT_SIZE_SMALL);
+                        draw->text(tx, ty, ent->name);
                     }
                 }
             }
@@ -1720,7 +1722,7 @@ void Player::handleMenu(Draw *draw, Game *game)
     // Play menu-click sound for any navigation key press in the in-game menu
     if (shouldPlaySound)
     {
-        Sound *sound = ghoulsGame->getGameSound();
+        Sound *sound = game->getSound();
         if (sound)
         {
             sound->playWAV(ASSETS_FOLDER "menu-click.wav");
@@ -1825,7 +1827,8 @@ void Player::processInput()
     // Play menu-click sound for navigation in pre-game menu views
     if (soundToggle == ToggleOn && ghoulsGame->isRunning() && currentMainView == GameViewSystemMenu)
     {
-        Sound *sound = ghoulsGame->getGameSound();
+        Game *game = ghoulsGame->getGame();
+        Sound *sound = game ? game->getSound() : nullptr;
         if (sound)
         {
             sound->playWAV(ASSETS_FOLDER "menu-click.wav");
@@ -2227,7 +2230,7 @@ void Player::render(Draw *canvas, Game *game)
             }
         }
 
-        // draw ammo count if we have a weapon equipped
+        // draw crosshair if we have a weapon equipped
         const int sw = canvas->getDisplaySize().x;
         const int sh = canvas->getDisplaySize().y;
 #if GROUND_RENDER_ALLOWED
@@ -2237,23 +2240,12 @@ void Player::render(Draw *canvas, Game *game)
 #endif
         if (equippedWeapon)
         {
-            canvas->setFont(FONT_SIZE_SMALL);
-            char ammoStr[16];
-            snprintf(ammoStr, sizeof(ammoStr), "Ammo: %d", equippedWeapon->getAmmo());
-            canvas->text(sw * 4 / 128, sh * 61 / 64, ammoStr, color);
-
             // draw crosshair
             Vector aim_point = Vector(position.x + direction.x * 10.0f, WEAPON_VIEW_HEIGHT, position.y + direction.y * 10.0f);
             Vector crosshair_pos;
-            game->current_level->project3DTo2D(aim_point, position, direction, game->camera->height, canvas->getDisplaySize(), crosshair_pos);
+            game->current_level->project3DTo2D(aim_point, position, direction, game->getCamera()->height, canvas->getDisplaySize(), crosshair_pos);
             canvas->circle(sw / 2, crosshair_pos.y, 2, color);
         }
-
-        // draw health
-        canvas->setFont(FONT_SIZE_SMALL);
-        char healthStr[32];
-        snprintf(healthStr, sizeof(healthStr), "HP: %d", (uint16_t)health);
-        canvas->text(sw * 96 / 128, sh * 61 / 64, healthStr, color);
 
         // Draw in-game alert overlay if active
         if (alertTimer > 0 && alertMessage[0] != '\0')
@@ -2261,6 +2253,49 @@ void Player::render(Draw *canvas, Game *game)
             canvas->setFont(FONT_SIZE_SMALL);
             canvas->fillRectangle(0, 0, sw, sh * 9 / 64, 0x0000);
             canvas->text(sw * 2 / 128, sh * 6 / 64, alertMessage, 0xFFFF);
+        }
+
+        // draw HP, ammo, and XP bars in top right corner
+        const int barW = sw / 5;
+        const int barX = sw - sw / 64 - barW;
+        const int barStep = sh / 30 > 16 ? sh / 30 : 16;
+        const int barH = barStep - 4;
+        const int topY = 4;
+        const uint16_t barBg = color == 0x0000 ? 0xFFFF : 0x0000;
+        {
+            const float hpCur = health < 0.0f ? 0.0f : (health > max_health ? max_health : health);
+            const float hpFrac = max_health > 0.0f ? hpCur / max_health : 0.0f;
+            canvas->fillRectangle(barX, topY, barW, barH, barBg);
+            const int hpFill = (int)(hpFrac * (barW - 2));
+            if (hpFill > 0 && barH > 2)
+                canvas->fillRectangle(barX + 1, topY + 1, hpFill, barH - 2, 0xF800);
+        }
+        {
+            const uint16_t amCur = equippedWeapon ? equippedWeapon->getAmmo() : 0;
+            const uint16_t amMax = equippedWeapon ? equippedWeapon->getAmmoMax() : 0;
+            const float amFrac = amMax > 0 ? (float)amCur / amMax : 0.0f;
+            const int amY = topY + barStep;
+            canvas->fillRectangle(barX, amY, barW, barH, barBg);
+            const int amFill = (int)(amFrac * (barW - 2));
+            if (amFill > 0 && barH > 2)
+                canvas->fillRectangle(barX + 1, amY + 1, amFill, barH - 2, 0x001F);
+        }
+        {
+            uint32_t xpPrev = 0;
+            uint32_t xpNext = 100;
+            for (int i = 0; i < 99 && (uint32_t)xp >= xpNext; i++)
+            {
+                xpPrev = xpNext;
+                xpNext = (uint32_t)(xpNext * 1.5f);
+            }
+            const uint32_t xpProg = (uint32_t)xp > xpPrev ? (uint32_t)xp - xpPrev : 0;
+            const uint32_t xpSeg = xpNext > xpPrev ? xpNext - xpPrev : 1;
+            const float xpFrac = level >= 100.0f ? 1.0f : (float)xpProg / xpSeg;
+            const int xpY = topY + barStep * 2;
+            canvas->fillRectangle(barX, xpY, barW, barH, barBg);
+            const int xpFill = (int)(xpFrac * (barW - 2));
+            if (xpFill > 0 && barH > 2)
+                canvas->fillRectangle(barX + 1, xpY + 1, xpFill, barH - 2, 0x07E0);
         }
     }
     else if (gameState == GameStateMenu)
@@ -2333,6 +2368,38 @@ void Player::update(Game *game)
         }
     }
 
+    auto rotateAim = [&](float angle)
+    {
+        const float c = cosf(angle);
+        const float s = sinf(angle);
+        const float old_dir_x = direction.x;
+        const float old_plane_x = plane.x;
+        direction.x = direction.x * c - direction.y * s;
+        direction.y = old_dir_x * s + direction.y * c;
+        plane.x = plane.x * c - plane.y * s;
+        plane.y = old_plane_x * s + plane.y * c;
+        if (has3DSprite())
+        {
+            float rotation_angle = atan2f(direction.y, direction.x) + M_PI_2;
+            set3DSpriteRotation(rotation_angle);
+        }
+        updateEquippedWeaponPosition();
+    };
+
+    // One turn queued per key press
+    const int prevTurnKey = lastTurnKey;
+    lastTurnKey = input;
+    if (input == INPUT_KEY_LEFT && prevTurnKey != INPUT_KEY_LEFT)
+        turnPending -= PLAYER_SPEED_HORIZONTAL;
+    else if (input == INPUT_KEY_RIGHT && prevTurnKey != INPUT_KEY_RIGHT)
+        turnPending += PLAYER_SPEED_HORIZONTAL;
+
+    // Moving ends the smoothing: finish queued turn immediately
+    const float delta = input == INPUT_KEY_UP || input == INPUT_KEY_DOWN ? turnPending : turnPending * 0.25f;
+    turnPending -= delta;
+    if (delta != 0.0f)
+        rotateAim(delta);
+
     switch (input)
     {
     case INPUT_KEY_UP:
@@ -2343,10 +2410,19 @@ void Player::update(Game *game)
             return; // Invalid level type
         }
 
+        if (moveSpeed < 0.0f)
+            moveSpeed = PLAYER_SPEED_VERTICAL * 0.35f;
+        else
+        {
+            moveSpeed += PLAYER_SPEED_VERTICAL * 0.35f;
+            if (moveSpeed > PLAYER_SPEED_VERTICAL)
+                moveSpeed = PLAYER_SPEED_VERTICAL;
+        }
+
         // Calculate new position
         Vector new_pos = Vector(
-            position.x + direction.x * PLAYER_SPEED_VERTICAL,
-            position.y + direction.y * PLAYER_SPEED_VERTICAL);
+            position.x + direction.x * moveSpeed,
+            position.y + direction.y * moveSpeed);
 
         // Check collision with dynamic map
         if (!currentLevel->collisionMapCheck(new_pos))
@@ -2366,6 +2442,8 @@ void Player::update(Game *game)
             // update equipped weapon
             updateEquippedWeaponPosition();
         }
+        else
+            moveSpeed *= 0.25f;
         game->input = -1;
     }
     break;
@@ -2377,10 +2455,19 @@ void Player::update(Game *game)
             return; // Invalid level type
         }
 
+        if (moveSpeed > 0.0f)
+            moveSpeed = -PLAYER_SPEED_VERTICAL * 0.35f;
+        else
+        {
+            moveSpeed -= PLAYER_SPEED_VERTICAL * 0.35f;
+            if (moveSpeed < -PLAYER_SPEED_VERTICAL)
+                moveSpeed = -PLAYER_SPEED_VERTICAL;
+        }
+
         // Calculate new position
         Vector new_pos = Vector(
-            position.x - direction.x * PLAYER_SPEED_VERTICAL,
-            position.y - direction.y * PLAYER_SPEED_VERTICAL);
+            position.x + direction.x * moveSpeed,
+            position.y + direction.y * moveSpeed);
 
         // Check collision with dynamic map
         if (!currentLevel->collisionMapCheck(new_pos))
@@ -2400,60 +2487,44 @@ void Player::update(Game *game)
             // update equipped weapon
             updateEquippedWeaponPosition();
         }
+        else
+            moveSpeed *= 0.25f;
         game->input = -1;
     }
     break;
     case INPUT_KEY_LEFT:
-    {
-        float old_dir_x = direction.x;
-        float old_plane_x = plane.x;
-
-        const float cos_horizontal = cosf(-PLAYER_SPEED_HORIZONTAL);
-        const float sin_horizontal = sinf(-PLAYER_SPEED_HORIZONTAL);
-
-        direction.x = direction.x * cos_horizontal - direction.y * sin_horizontal;
-        direction.y = old_dir_x * sin_horizontal + direction.y * cos_horizontal;
-        plane.x = plane.x * cos_horizontal - plane.y * sin_horizontal;
-        plane.y = old_plane_x * sin_horizontal + plane.y * cos_horizontal;
-
-        // Update sprite rotation to match new camera direction
-        if (has3DSprite())
-        {
-            float rotation_angle = atan2f(direction.y, direction.x) + M_PI_2;
-            set3DSpriteRotation(rotation_angle);
-        }
-
-        // update equipped weapon
-        updateEquippedWeaponPosition();
-        game->input = -1;
-    }
-    break;
     case INPUT_KEY_RIGHT:
     {
-        float old_dir_x = direction.x;
-        float old_plane_x = plane.x;
-
-        const float cos_horizontal = cosf(PLAYER_SPEED_HORIZONTAL);
-        const float sin_horizontal = sinf(PLAYER_SPEED_HORIZONTAL);
-
-        direction.x = direction.x * cos_horizontal - direction.y * sin_horizontal;
-        direction.y = old_dir_x * sin_horizontal + direction.y * cos_horizontal;
-        plane.x = plane.x * cos_horizontal - plane.y * sin_horizontal;
-        plane.y = old_plane_x * sin_horizontal + plane.y * cos_horizontal;
-
-        // Update sprite rotation to match new camera direction
-        if (has3DSprite())
+        // Turn queued above; drain decays speed
+        if (moveSpeed > 0.0f)
         {
-            float rotation_angle = atan2f(direction.y, direction.x) + M_PI_2;
-            set3DSpriteRotation(rotation_angle);
+            moveSpeed -= PLAYER_SPEED_VERTICAL * 0.24f;
+            if (moveSpeed < 0.0f)
+                moveSpeed = 0.0f;
         }
-
-        // update equipped weapon
-        updateEquippedWeaponPosition();
+        else if (moveSpeed < 0.0f)
+        {
+            moveSpeed += PLAYER_SPEED_VERTICAL * 0.24f;
+            if (moveSpeed > 0.0f)
+                moveSpeed = 0.0f;
+        }
         game->input = -1;
     }
     break;
     case INPUT_KEY_CENTER:
+        // Firing decays speed
+        if (moveSpeed > 0.0f)
+        {
+            moveSpeed -= PLAYER_SPEED_VERTICAL * 0.24f;
+            if (moveSpeed < 0.0f)
+                moveSpeed = 0.0f;
+        }
+        else if (moveSpeed < 0.0f)
+        {
+            moveSpeed += PLAYER_SPEED_VERTICAL * 0.24f;
+            if (moveSpeed > 0.0f)
+                moveSpeed = 0.0f;
+        }
         if (equippedWeapon)
         {
             if (equippedWeapon->fire(game->current_level))
@@ -2464,7 +2535,7 @@ void Player::update(Game *game)
                 this->showAlert(alert_buf, 10);
                 if (soundToggle == ToggleOn && ghoulsGame)
                 {
-                    Sound *sound = ghoulsGame->getGameSound();
+                    Sound *sound = game->getSound();
                     if (sound)
                     {
                         const char *wav = nullptr;

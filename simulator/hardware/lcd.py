@@ -1,3 +1,4 @@
+import math
 import sim_runtime
 import sim_font
 import ustruct
@@ -29,12 +30,26 @@ def default_font_for_board(board_id, boards=None):
     return 0
 
 
+def _float32(value):
+    # lcd_mp.c rounds both the scale and the product to single precision.
+    return ustruct.unpack("<f", ustruct.pack("<f", value))[0]
+
+
+def _scale_int(value, factor):
+    return int(value) if factor == 1.0 else int(_float32(value * factor))
+
+
 def _rgb565_to_rgb(color):
     color = int(color) & 0xFFFF
     r = ((color >> 11) & 31) * 255 // 31
     g = ((color >> 5) & 63) * 255 // 63
     b = (color & 31) * 255 // 31
     return r, g, b
+
+
+def _lcd_points(points):
+    """Convert a sequence of Vectors into (x, y) tuples."""
+    return [(int(point.x), int(point.y)) for point in points]
 
 
 class LCD:
@@ -61,22 +76,28 @@ class LCD:
             self.FONT_DEFAULT = default_font_for_board(
                 picoware_boards.BOARD_ID, picoware_boards
             )
-            self._is_flipper = picoware_boards.BOARD_ID == picoware_boards.BOARD_FLIPPER_ZERO
+            self._is_flipper = (
+                picoware_boards.BOARD_ID == picoware_boards.BOARD_FLIPPER_ZERO
+            )
         except Exception:
             self.width, self.height = 320, 320
-        self._scale_x_factor = scale_x
-        self._scale_y_factor = scale_y
-        self.scale_position = scale_position
+        self.set_scaling(scale_x, scale_y, scale_position)
         self._mode = lcd_mode
         self._brightness = 100
         self._rgb_led = (0, 0, 0)
+        self._sim_fg = 0xFFFF
+        self._sim_bg = 0x0000
+        self._sim_lvgl = False
         try:
             import sim_psram
+
             self._buffer = sim_psram.framebuffer(self.width * self.height * 2)
         except ImportError:
             self._buffer = bytearray(self.width * self.height * 2)
         self._clear_buffer = self._buffer
-        self._framebuffer = framebuf.FrameBuffer(self._buffer, self.width, self.height, framebuf.RGB565)
+        self._framebuffer = framebuf.FrameBuffer(
+            self._buffer, self.width, self.height, framebuf.RGB565
+        )
         self._sdl = None
         self._sdl_initialized = False
         self._window = 0
@@ -116,7 +137,21 @@ class LCD:
         try:
             import ffi
 
-            lib = ffi.open("libSDL2-2.0.so.0")
+            lib = None
+            for name in (
+                "libSDL2-2.0.so.0",
+                "libSDL2-2.0.dylib",
+                "libSDL2.dylib",
+                "/opt/homebrew/lib/libSDL2-2.0.dylib",
+                "/usr/local/lib/libSDL2-2.0.dylib",
+            ):
+                try:
+                    lib = ffi.open(name)
+                    break
+                except Exception:
+                    pass
+            if lib is None:
+                raise OSError("SDL2 library not found")
             self._sdl = lib
             self._SDL_Init = lib.func("i", "SDL_Init", "i")
             self._SDL_CreateWindow = lib.func("p", "SDL_CreateWindow", "siiiii")
@@ -126,18 +161,25 @@ class LCD:
             self._SDL_RenderClear = lib.func("i", "SDL_RenderClear", "p")
             self._SDL_RenderCopy = lib.func("i", "SDL_RenderCopy", "pppp")
             self._SDL_RenderPresent = lib.func("v", "SDL_RenderPresent", "p")
-            self._SDL_SetRenderDrawColor = lib.func("i", "SDL_SetRenderDrawColor", "piiii")
+            self._SDL_SetRenderDrawColor = lib.func(
+                "i", "SDL_SetRenderDrawColor", "piiii"
+            )
             self._SDL_PollEvent = lib.func("i", "SDL_PollEvent", "p")
             self._SDL_DestroyTexture = lib.func("v", "SDL_DestroyTexture", "p")
             self._SDL_DestroyRenderer = lib.func("v", "SDL_DestroyRenderer", "p")
             self._SDL_DestroyWindow = lib.func("v", "SDL_DestroyWindow", "p")
             self._SDL_QuitSubSystem = lib.func("v", "SDL_QuitSubSystem", "i")
-            if self._SDL_Init(32) != 0:
-                print("SDL unavailable, using headless LCD")
-                return
+            self._SDL_Init(32)
             self._sdl_initialized = True
             s = sim_runtime.scale
-            self._window = self._SDL_CreateWindow("Picoware MicroPython Simulator", 100, 100, self.width * s, self.height * s, 0)
+            self._window = self._SDL_CreateWindow(
+                "Picoware MicroPython Simulator",
+                100,
+                100,
+                self.width * s,
+                self.height * s,
+                0,
+            )
             if not self._window:
                 print("SDL window unavailable, using headless LCD")
                 return
@@ -146,7 +188,9 @@ class LCD:
                 print("SDL renderer unavailable, using headless LCD")
                 return
             # SDL_PIXELFORMAT_RGB565 = 0x15151002, SDL_TEXTUREACCESS_STREAMING = 1
-            self._texture = self._SDL_CreateTexture(self._renderer, 0x15151002, 1, self.width, self.height)
+            self._texture = self._SDL_CreateTexture(
+                self._renderer, 0x15151002, 1, self.width, self.height
+            )
             if not self._texture:
                 print("SDL texture unavailable, using headless LCD")
                 return
@@ -161,7 +205,11 @@ class LCD:
         color = int(color) & 0xFFFF
         if self._is_flipper:
             # Match color_to_mono() in Flipper/lcd/lcd.c.
-            luminance = ((color >> 11) & 31) * 299 + ((color >> 5) & 63) * 587 + (color & 31) * 114
+            luminance = (
+                ((color >> 11) & 31) * 299
+                + ((color >> 5) & 63) * 587
+                + (color & 31) * 114
+            )
             return 0xFFFF if luminance > 44800 else 0
         return color
 
@@ -170,7 +218,9 @@ class LCD:
         y = int(y)
         if 0 <= x < self.width and 0 <= y < self.height:
             off = self._offset(x, y)
-            color = self._display_color(color) if self._is_flipper else int(color) & 0xFFFF
+            color = (
+                self._display_color(color) if self._is_flipper else int(color) & 0xFFFF
+            )
             self._buffer[off] = color & 0xFF
             self._buffer[off + 1] = (color >> 8) & 0xFF
 
@@ -201,16 +251,37 @@ class LCD:
         color = self._display_color(color)
         if self._clear_buffer is not self._buffer:
             self._clear_buffer = self._buffer
-            self._framebuffer = framebuf.FrameBuffer(self._buffer, self.width, self.height, framebuf.RGB565)
+            self._framebuffer = framebuf.FrameBuffer(
+                self._buffer, self.width, self.height, framebuf.RGB565
+            )
         # Fill the existing allocation in place, without a temporary framebuffer.
         self._framebuffer.fill(color)
 
+    @property
+    def scale_set(self):
+        return self._scale_x_factor != 1.0 or self._scale_y_factor != 1.0
+
+    def _scaled(self, x, y):
+        return _scale_int(x, self._scale_x_factor), _scale_int(y, self._scale_y_factor)
+
+    def _position(self, x, y):
+        return self._scaled(x, y) if self.scale_position else (int(x), int(y))
+
     def _pixel(self, x, y, color):
         self._require_initialized()
+        # The raw firmware API always scales, unlike pixel(Vector, color).
+        if self.scale_set:
+            x, y = self._scaled(x, y)
         self._set_pixel(x, y, color)
 
     def _line(self, x1, y1, x2, y2, color):
         self._require_initialized()
+        if self.scale_position:
+            x1, y1 = self._scaled(x1, y1)
+            x2, y2 = self._scaled(x2, y2)
+        self._raw_line(x1, y1, x2, y2, color)
+
+    def _raw_line(self, x1, y1, x2, y2, color):
         x1 = int(x1)
         y1 = int(y1)
         x2 = int(x2)
@@ -236,17 +307,26 @@ class LCD:
 
     def _rectangle(self, x, y, w, h, color):
         self._require_initialized()
+        if self.scale_set:
+            x, y = self._position(x, y)
+            w, h = self._scaled(w, h)
         if self._is_flipper:
             # Flipper lcd_draw_rect() includes the border in width and height.
             w -= 1
             h -= 1
-        self._line(x, y, x + w, y, color)
-        self._line(x, y, x, y + h, color)
-        self._line(x + w, y, x + w, y + h, color)
-        self._line(x, y + h, x + w, y + h, color)
+        self._raw_line(x, y, x + w, y, color)
+        self._raw_line(x, y, x, y + h, color)
+        self._raw_line(x + w, y, x + w, y + h, color)
+        self._raw_line(x, y + h, x + w, y + h, color)
 
     def _fill_rectangle(self, x, y, w, h, color):
         self._require_initialized()
+        if self.scale_set:
+            x, y = self._position(x, y)
+            w, h = self._scaled(w, h)
+        self._raw_fill_rectangle(x, y, w, h, color)
+
+    def _raw_fill_rectangle(self, x, y, w, h, color):
         x = int(x)
         y = int(y)
         w = int(w)
@@ -270,14 +350,22 @@ class LCD:
 
     def _circle(self, x, y, radius, color):
         self._require_initialized()
-        x = int(x)
-        y = int(y)
-        radius = int(radius)
+        x, y = self._position(x, y)
+        radius = _scale_int(radius, self._mean_scale)
         xx = radius
         yy = 0
         err = 0
         while xx >= yy:
-            pts = ((x + xx, y + yy), (x + yy, y + xx), (x - yy, y + xx), (x - xx, y + yy), (x - xx, y - yy), (x - yy, y - xx), (x + yy, y - xx), (x + xx, y - yy))
+            pts = (
+                (x + xx, y + yy),
+                (x + yy, y + xx),
+                (x - yy, y + xx),
+                (x - xx, y + yy),
+                (x - xx, y - yy),
+                (x - yy, y - xx),
+                (x + yy, y - xx),
+                (x + xx, y - yy),
+            )
             for p in pts:
                 self._set_pixel(p[0], p[1], color)
             yy += 1
@@ -289,9 +377,8 @@ class LCD:
 
     def _fill_circle(self, x, y, radius, color):
         self._require_initialized()
-        x = int(x)
-        y = int(y)
-        radius = int(radius)
+        x, y = self._position(x, y)
+        radius = _scale_int(radius, self._mean_scale)
         for yy in range(y - radius, y + radius + 1):
             for xx in range(x - radius, x + radius + 1):
                 if (xx - x) * (xx - x) + (yy - y) * (yy - y) <= radius * radius:
@@ -305,14 +392,14 @@ class LCD:
 
     def _polygon_points(self, points):
         # Match lcd_mp.c: position scaling precedes the polygon's mean scale.
-        scale = (self._scale_x_factor + self._scale_y_factor) * 0.5
+        scale = self._mean_scale
         result = []
         for x, y in points:
             x, y = int(x) & 0xFFFF, int(y) & 0xFFFF
             if self.scale_position:
-                x = int(x * self._scale_x_factor) & 0xFFFF
-                y = int(y * self._scale_y_factor) & 0xFFFF
-            result.append((int(x * scale) & 0xFFFF, int(y * scale) & 0xFFFF))
+                x, y = self._scaled(x, y)
+                x, y = x & 0xFFFF, y & 0xFFFF
+            result.append((_scale_int(x, scale) & 0xFFFF, _scale_int(y, scale) & 0xFFFF))
         return result
 
     def _polygon(self, points, color):
@@ -324,7 +411,7 @@ class LCD:
         for index in range(count):
             first = points[index]
             second = points[(index + 1) % count]
-            self._line(first[0], first[1], second[0], second[1], color)
+            self._raw_line(first[0], first[1], second[0], second[1], color)
 
     def _fill_triangle(self, x1, y1, x2, y2, x3, y3, color):
         self._require_initialized()
@@ -341,7 +428,14 @@ class LCD:
             return
         points = self._polygon_points(points)
         if _native_fill_polygon is not None and _native_fill_polygon(
-                self._buffer, self.width, self.height, points, color, alpha, self._is_flipper):
+            self._buffer,
+            self.width,
+            self.height,
+            points,
+            color,
+            alpha,
+            self._is_flipper,
+        ):
             return
         edges = []
         for index, (x0, y0) in enumerate(points):
@@ -364,7 +458,8 @@ class LCD:
         for y in range(start, stop):
             crossings = sorted(
                 (x + (y - top) * step) >> 14
-                for top, bottom, x, step in edges if top <= y < bottom
+                for top, bottom, x, step in edges
+                if top <= y < bottom
             )
             last = -1
             for index in range(0, len(crossings) - 1, 2):
@@ -373,11 +468,14 @@ class LCD:
                 if left > right:
                     continue
                 if alpha == 255:
-                    self._fill_rectangle(left, y, right - left + 1, 1, color)
+                    self._raw_fill_rectangle(left, y, right - left + 1, 1, color)
                 else:
                     for x in range(left, right + 1):
-                        self._set_pixel(x, y, self._blend_rgb565(
-                            color, self._get_pixel(x, y), alpha))
+                        self._set_pixel(
+                            x,
+                            y,
+                            self._blend_rgb565(color, self._get_pixel(x, y), alpha),
+                        )
                 last = right
 
     def _fill_triangle_alpha(self, x1, y1, x2, y2, x3, y3, color, alpha):
@@ -389,8 +487,7 @@ class LCD:
         )
         if self.scale_position:
             for point in points:
-                point[0] = int(point[0] * self._scale_x_factor)
-                point[1] = int(point[1] * self._scale_y_factor)
+                point[0], point[1] = self._scaled(point[0], point[1])
 
         alpha = int(alpha) & 0xFF
         if alpha == 0:
@@ -403,8 +500,18 @@ class LCD:
             -1000000 <= value <= 1000000 for value in (x1, y1, x2, y2, x3, y3)
         ):
             _native_fill_triangle(
-                self._buffer, self.width, self.height,
-                x1, y1, x2, y2, x3, y3, int(color) & 0xFFFF, alpha, self._is_flipper,
+                self._buffer,
+                self.width,
+                self.height,
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+                int(color) & 0xFFFF,
+                alpha,
+                self._is_flipper,
             )
             return
         area = self._triangle_edge(x1, y1, x2, y2, x3, y3)
@@ -430,7 +537,9 @@ class LCD:
                     if alpha == 255:
                         blended = color
                     else:
-                        blended = self._blend_rgb565(color, self._get_pixel(x, y), alpha)
+                        blended = self._blend_rgb565(
+                            color, self._get_pixel(x, y), alpha
+                        )
                     self._set_pixel(x, y, blended)
 
     def _triangle_edge(self, ax, ay, bx, by, px, py):
@@ -473,6 +582,8 @@ class LCD:
 
     def _text(self, x, y, text, color, font_size=None):
         self._require_initialized()
+        if self.scale_position:
+            x, y = self._scaled(x, y)
         try:
             sim_runtime.note_text(text)
         except Exception:
@@ -519,11 +630,8 @@ class LCD:
             raise ValueError("buffer too small for blit operation")
 
         is_16bit = data_len >= pixel_count * 2
-        scaled = self._scale_x_factor != 1.0 or self._scale_y_factor != 1.0
-        dst_x = int(x * self._scale_x_factor) if scaled and self.scale_position else int(x)
-        dst_y = int(y * self._scale_y_factor) if scaled and self.scale_position else int(y)
-        dst_w = int(width * self._scale_x_factor) if scaled else width
-        dst_h = int(height * self._scale_y_factor) if scaled else height
+        dst_x, dst_y = self._position(x, y)
+        dst_w, dst_h = self._scaled(width, height)
         if dst_w <= 0 or dst_h <= 0:
             return
 
@@ -597,8 +705,7 @@ class LCD:
                     pos += 4
             row_bits = width * bpp
             row_bytes = ((row_bits + 31) // 32) * 4
-            x = int(x)
-            y = int(y)
+            x, y = self._position(x, y)
             for row in range(height):
                 src_y = row if top_down else height - 1 - row
                 row_start = off + src_y * row_bytes
@@ -619,6 +726,9 @@ class LCD:
             import picoware_psram
 
             data = picoware_psram.read(addr, int(w) * int(h) * 2)
+            if self.scale_set:
+                self._bytearray(x, y, w, h, data)
+                return True
             idx = 0
             for yy in range(int(h)):
                 dst = self._offset(int(x), int(y) + yy)
@@ -713,11 +823,282 @@ class LCD:
             int(blue) & 0xFF,
         )
 
-    def set_scaling(self, scale_x, scale_y, scale_position=False):
+    def set_scaling(self, scale_x, scale_y, scale_position=None):
         self._require_initialized()
+        # Unknown DEVICE_IDs have zero display dimensions in the board table.
+        scale_x, scale_y = _float32(scale_x), _float32(scale_y)
+        if not math.isfinite(scale_x) or not math.isfinite(scale_y):
+            scale_x = scale_y = 1.0
+            scale_position = False
         self._scale_x_factor = scale_x
         self._scale_y_factor = scale_y
-        self.scale_position = scale_position
+        self._mean_scale = _float32(scale_x + scale_y) * 0.5
+        if scale_position is not None:
+            self.scale_position = bool(scale_position)
+
+    def set_foreground(self, color):
+        self._require_initialized()
+        self._sim_fg = int(color)
+
+    def set_background(self, color):
+        self._require_initialized()
+        self._sim_bg = int(color)
+
+    def set_use_lvgl(self, state):
+        self._require_initialized()
+        self._sim_lvgl = bool(state)
+
+    def get_mode(self):
+        self._require_initialized()
+        return self._mode
+
+    @property
+    def foreground(self):
+        return self._sim_fg
+
+    @foreground.setter
+    def foreground(self, color):
+        self.set_foreground(color)
+
+    @property
+    def _foreground(self):
+        return self._sim_fg
+
+    @_foreground.setter
+    def _foreground(self, color):
+        self.set_foreground(color)
+
+    @property
+    def background(self):
+        return self._sim_bg
+
+    @background.setter
+    def background(self, color):
+        self.set_background(color)
+
+    @property
+    def _background(self):
+        return self._sim_bg
+
+    @_background.setter
+    def _background(self, color):
+        self.set_background(color)
+
+    @property
+    def use_lvgl(self):
+        return self._sim_lvgl
+
+    @use_lvgl.setter
+    def use_lvgl(self, state):
+        self.set_use_lvgl(state)
+
+    @property
+    def _use_lvgl(self):
+        return self._sim_lvgl
+
+    @_use_lvgl.setter
+    def _use_lvgl(self, state):
+        self.set_use_lvgl(state)
+
+    @property
+    def mode(self):
+        return self._mode
+
+    @mode.setter
+    def mode(self, value):
+        self.set_mode(value)
+
+    def erase(self):
+        self._require_initialized()
+        self._clear(self._background)
+
+    def clear(self, position=None, size=None, color=None):
+        self._require_initialized()
+        px = int(position.x) if position is not None else 0
+        py = int(position.y) if position is not None else 0
+        width = int(size.x) if size is not None else self.width
+        height = int(size.y) if size is not None else self.height
+        color = int(color) if color is not None else self._background
+        if px == 0 and py == 0 and width >= self.width and height >= self.height:
+            self._clear(color)
+            return
+        self._fill_rectangle(px, py, width, height, color)
+
+    def fill_screen(self, color=None):
+        self._require_initialized()
+        self._clear(int(color) if color is not None else self._background)
+
+    def fill_rectangle(self, position, size, color=None):
+        self._require_initialized()
+        self._fill_rectangle(
+            int(position.x),
+            int(position.y),
+            int(size.x),
+            int(size.y),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def fill_round_rectangle(self, position, size, radius, color=None):
+        self._require_initialized()
+        self._fill_round_rectangle(
+            int(position.x),
+            int(position.y),
+            int(size.x),
+            int(size.y),
+            int(radius),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def fill_circle(self, center, radius, color=None):
+        self._require_initialized()
+        self._fill_circle(
+            int(center.x),
+            int(center.y),
+            int(radius),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def fill_polygon(self, points, color=None):
+        self._require_initialized()
+        self._fill_polygon(
+            _lcd_points(points), int(color) if color is not None else self._foreground
+        )
+
+    def fill_polygon_alpha(self, points, color=None, alpha=255):
+        self._require_initialized()
+        self._fill_polygon_alpha(
+            _lcd_points(points),
+            int(color) if color is not None else self._foreground,
+            int(alpha),
+        )
+
+    def fill_triangle(self, point1, point2, point3, color=None):
+        self._require_initialized()
+        self._fill_triangle(
+            int(point1.x),
+            int(point1.y),
+            int(point2.x),
+            int(point2.y),
+            int(point3.x),
+            int(point3.y),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def fill_triangle_alpha(self, point1, point2, point3, color=None, alpha=255):
+        self._require_initialized()
+        self._fill_triangle_alpha(
+            int(point1.x),
+            int(point1.y),
+            int(point2.x),
+            int(point2.y),
+            int(point3.x),
+            int(point3.y),
+            int(color) if color is not None else self._foreground,
+            int(alpha),
+        )
+
+    def line(self, position, size, color=None):
+        self._require_initialized()
+        self._line(
+            int(position.x),
+            int(position.y),
+            int(size.x),
+            int(size.y),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def line_custom(self, point_1, point_2, color=None):
+        self._require_initialized()
+        self._line(
+            int(point_1.x),
+            int(point_1.y),
+            int(point_2.x),
+            int(point_2.y),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def pixel(self, position, color=None):
+        self._require_initialized()
+        x, y = self._position(position.x, position.y)
+        self._set_pixel(x, y, int(color) if color is not None else self._foreground)
+
+    def rect(self, position, size, color=None):
+        self._require_initialized()
+        if int(size.x) <= 0 or int(size.y) <= 0:
+            return
+        self._rectangle(
+            int(position.x),
+            int(position.y),
+            int(size.x),
+            int(size.y),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def polygon(self, points, color=None):
+        self._require_initialized()
+        self._polygon(
+            _lcd_points(points), int(color) if color is not None else self._foreground
+        )
+
+    def circle(self, center, radius, color=None):
+        self._require_initialized()
+        self._circle(
+            int(center.x),
+            int(center.y),
+            int(radius),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def triangle(self, point1, point2, point3, color=None):
+        self._require_initialized()
+        self._triangle(
+            int(point1.x),
+            int(point1.y),
+            int(point2.x),
+            int(point2.y),
+            int(point3.x),
+            int(point3.y),
+            int(color) if color is not None else self._foreground,
+        )
+
+    def char(self, position, char, color=None, font_size=None):
+        self._require_initialized()
+        self._char(
+            int(position.x),
+            int(position.y),
+            char,
+            int(color) if color is not None else self._foreground,
+            font_size,
+        )
+
+    def text(self, position, text, color=None, font_size=None):
+        self._require_initialized()
+        self._text(
+            int(position.x),
+            int(position.y),
+            text,
+            int(color) if color is not None else self._foreground,
+            font_size,
+        )
+
+    def image_bmp(self, position, file_path):
+        self._require_initialized()
+        return self._bmp(int(position.x), int(position.y), file_path)
+
+    def image_bytearray(self, position, size, byte_data, invert=False):
+        self._require_initialized()
+        self._bytearray(
+            int(position.x),
+            int(position.y),
+            int(size.x),
+            int(size.y),
+            byte_data,
+            invert,
+        )
+
+    def psram(self, position, size, addr):
+        self._require_initialized()
+        self._psram(int(position.x), int(position.y), int(size.x), int(size.y), addr)
 
     def scale_x(self, value, screen_width=320):
         """Convert a layout coordinate from the reference display width."""
@@ -743,8 +1124,15 @@ class LCD:
         return (int(x), int(y)) if isinstance(position.x, int) else (x, y)
 
     def _check_region(self, box):
-        x,y,w,h = box
-        if x<0 or y<0 or w<=0 or h<=0 or x+w>self.width or y+h>self.height:
+        x, y, w, h = box
+        if (
+            x < 0
+            or y < 0
+            or w <= 0
+            or h <= 0
+            or x + w > self.width
+            or y + h > self.height
+        ):
             raise ValueError("Region outside framebuffer")
 
     def frame_cache(self):
@@ -752,17 +1140,19 @@ class LCD:
 
     def _cache_region(self, cache, box, restore):
         self._check_region(box)
-        if len(cache)!=len(self._buffer):
+        if len(cache) != len(self._buffer):
             raise ValueError("Invalid framebuffer cache")
-        source,target = (cache,self._buffer) if restore else (self._buffer,cache)
-        x,y,w,h=box
-        for row in range(y,y+h):
-            offset=(row*self.width+x)*2
-            target[offset:offset+w*2]=memoryview(source)[offset:offset+w*2]
+        source, target = (cache, self._buffer) if restore else (self._buffer, cache)
+        x, y, w, h = box
+        for row in range(y, y + h):
+            offset = (row * self.width + x) * 2
+            target[offset : offset + w * 2] = memoryview(source)[
+                offset : offset + w * 2
+            ]
         return True
 
     def swap_regions(self, regions):
-        if len(regions)>32:
+        if len(regions) > 32:
             raise ValueError("Too many display regions")
         for box in regions:
             self._check_region(box)
@@ -796,6 +1186,7 @@ class LCD:
         if not self._use_sdl:
             return
         import ustruct
+
         while self._SDL_PollEvent(self._event):
             event_type = ustruct.unpack_from("I", self._event, 0)[0]
             if event_type == 0x100:
@@ -848,7 +1239,22 @@ class LCD:
         with open(file_path, "wb") as handle:
             handle.write(b"BM")
             handle.write(ustruct.pack("<IHHI", file_size, 0, 0, 54))
-            handle.write(ustruct.pack("<IIIHHIIIIII", 40, self.width, self.height, 1, 24, 0, pixel_size, 2835, 2835, 0, 0))
+            handle.write(
+                ustruct.pack(
+                    "<IIIHHIIIIII",
+                    40,
+                    self.width,
+                    self.height,
+                    1,
+                    24,
+                    0,
+                    pixel_size,
+                    2835,
+                    2835,
+                    0,
+                    0,
+                )
+            )
             for y in range(self.height - 1, -1, -1):
                 for x in range(self.width):
                     off = self._offset(x, y)

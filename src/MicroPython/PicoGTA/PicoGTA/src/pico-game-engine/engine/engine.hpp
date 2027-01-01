@@ -17,6 +17,11 @@ public:
     {
     }
 
+    ~GameEngine()
+    {
+        stop();
+    }
+
     inline void run()
     {
         // Initialize the game if not already active.
@@ -57,6 +62,12 @@ public:
             game->update();
         }
 
+        if (game && game->should_stop)
+        {
+            stop();
+            return;
+        }
+
         if (shouldRender)
         {
             render();
@@ -91,7 +102,7 @@ public:
         game->stop();
 
         // clear the screen
-        game->draw->fillScreen(game->bg_color);
+        game->getDraw()->fillScreen(game->bg_color);
 
         ENGINE_MEM_DELETE game;
         game = nullptr;

@@ -5,6 +5,7 @@ add_compile_definitions(PICO_DUO)
 
 # Include lcd module
 include(${CMAKE_CURRENT_LIST_DIR}/lcd/micropython.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/uart_simple/micropython.cmake)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../auto_complete/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../c/micropython.cmake)
@@ -17,8 +18,10 @@ include(${CMAKE_CURRENT_LIST_DIR}/../ghouls/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../http/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../lcd/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../log/micropython.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../micropython/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../mjs/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../mmbasic/micropython.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../PicoGTA/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../picoware_boards/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../response/micropython.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../sd/micropython.cmake)

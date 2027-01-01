@@ -5,6 +5,7 @@
 #include "game_mp.h"
 #include "image_mp.h"
 #include "level_mp.h"
+#include "scenery_mp.h"
 #include "sprite3d_mp.h"
 #include "triangle3d_mp.h"
 #include "pico-game-engine/engine/engine.hpp"
@@ -66,6 +67,7 @@ mp_obj_t engine_mp_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_k
         mp_raise_TypeError(MP_ERROR_TEXT("expected Game"));
     game_mp_obj_t *game_mp = static_cast<game_mp_obj_t *>(MP_OBJ_TO_PTR(native_game));
     Game *game_ctx = static_cast<Game *>(game_mp->context);
+    game_mp->owned = false; // once Engine has it, it owns the memory
     self->game_obj = args[0];
     float fps = (float)mp_obj_get_int(args[1]);
     bool clamp = false;
@@ -73,7 +75,14 @@ mp_obj_t engine_mp_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_k
     {
         clamp = mp_obj_is_true(args[2]);
     }
-    self->context = new GameEngine(game_ctx, fps, clamp);
+    self->context = ENGINE_MEM_NEW GameEngine(game_ctx, fps, clamp);
+    if (!self->context)
+    {
+        game_mp->owned = true; // revert ownership if Engine creation fails
+        self->game_obj = mp_const_none;
+        self->freed = true;
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("Failed to create GameEngine"));
+    }
     engine_mp_game_global = self->game_obj;
     self->freed = false;
 #ifdef PICOCALC
@@ -85,19 +94,22 @@ mp_obj_t engine_mp_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_k
 mp_obj_t engine_mp_del(mp_obj_t self_in)
 {
     engine_mp_obj_t *self = static_cast<engine_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
-    if (!self || self->freed)
+    if (!self)
         return mp_const_none;
     GameEngine *ctx = engine_get_context(self);
     if (ctx)
-        delete ctx;
+    {
+        ENGINE_MEM_DELETE ctx;
+        ctx = nullptr;
+    }
     self->context = nullptr;
-    self->freed = true;
     if (engine_mp_game_global == self->game_obj)
         engine_mp_game_global = MP_OBJ_NULL;
-    self->game_obj = mp_const_none;
 #ifdef PICOCALC
     keyboard_game_mode(false);
 #endif
+    self->game_obj = mp_const_none;
+    self->freed = true;
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(engine_mp_del_obj, engine_mp_del);
@@ -173,13 +185,11 @@ static MP_DEFINE_CONST_FUN_OBJ_2(engine_mp_update_game_input_obj, engine_mp_upda
 void engine_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination)
 {
     engine_mp_obj_t *self = static_cast<engine_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
-    if (!self)
-        return;
     if (destination[0] == MP_OBJ_NULL)
     {
         if (attribute == MP_QSTR_game)
         {
-            destination[0] = self->game_obj;
+            destination[0] = self->game_obj; // mp_const_none after free
         }
         else if (attribute == MP_QSTR___del__)
         {
@@ -188,19 +198,18 @@ void engine_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination)
         }
         else
         {
+            // Fall through to locals_dict (render, run, ...)
             destination[1] = MP_OBJ_SENTINEL;
         }
     }
-    else
+    else if (attribute == MP_QSTR_input && destination[1] != MP_OBJ_NULL && !self->freed)
     {
-        if (attribute == MP_QSTR_input && destination[1] != MP_OBJ_NULL)
-        {
-            GameEngine *ctx = engine_get_context(self);
-            if (ctx)
-                ctx->updateGameInput(mp_obj_get_int(destination[1]));
-            destination[0] = MP_OBJ_NULL; // handled
-        }
+        GameEngine *ctx = engine_get_context(self);
+        if (ctx)
+            ctx->updateGameInput(mp_obj_get_int(destination[1]));
+        destination[0] = MP_OBJ_NULL; // handled
     }
+    // Everything else (other stores, deletes): leave destination untouched -> AttributeError
 }
 
 static const mp_rom_map_elem_t engine_mp_locals_dict_table[] = {
@@ -240,6 +249,7 @@ static const mp_rom_map_elem_t engine_mp_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_Game), MP_ROM_PTR(&game_mp_type)},
     {MP_ROM_QSTR(MP_QSTR_Image), MP_ROM_PTR(&image_mp_type)},
     {MP_ROM_QSTR(MP_QSTR_Level), MP_ROM_PTR(&level_mp_type)},
+    {MP_ROM_QSTR(MP_QSTR_Scenery), MP_ROM_PTR(&scenery_mp_type)},
     {MP_ROM_QSTR(MP_QSTR_Sprite3D), MP_ROM_PTR(&sprite3d_mp_type)},
     {MP_ROM_QSTR(MP_QSTR_Triangle3D), MP_ROM_PTR(&triangle3d_mp_type)},
 };

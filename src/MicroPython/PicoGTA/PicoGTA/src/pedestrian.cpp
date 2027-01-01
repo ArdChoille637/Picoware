@@ -6,16 +6,8 @@
 #define PICO_GTA_WALK_FRAMES 2
 #endif
 
-Sprite3D *Pedestrian::unitModels[2] = {nullptr, nullptr};
-Sprite3D *Pedestrian::sharedModels[2] = {nullptr, nullptr};
-Sprite3D *Pedestrian::outfitTextures[7] = {nullptr, nullptr, nullptr, nullptr,
-                                           nullptr, nullptr, nullptr};
-const Pedestrian *Pedestrian::poseOwners[2] = {nullptr, nullptr};
-int Pedestrian::modelUsers[2] = {0, 0};
-int Pedestrian::outfitUsers[7] = {0, 0, 0, 0, 0, 0, 0};
-
-Pedestrian::Pedestrian(PicoGTA *city, int index, const char *personName, Vector position, uint16_t color)
-    : Entity(personName, ENTITY_NPC, position,
+PicoGTAPedestrian::PicoGTAPedestrian(PicoGTA *city, int index, const char *personName, Vector position, uint16_t color)
+    : Entity(personName, ENTITY_ENEMY, position,
              Vector((index % 2) == 0 ? 0.681f : 0.726f,
                     (index % 2) == 0 ? 1.792f : 1.769f,
                     (index % 2) == 0 ? 0.649f : 0.458f),
@@ -36,8 +28,9 @@ Pedestrian::Pedestrian(PicoGTA *city, int index, const char *personName, Vector 
       walk_stop_frames(0),
       leg_count(is_woman ? 8 : 4),
       arm_count(is_woman ? 6 : 4),
-      collision_reversed(false),
+      collisionCooldown(0),
       sidestepping(false),
+      sidestepSide(1),
       sidestepOffset(0.0f),
       outfit_id(0),
       pose_walking(false),
@@ -56,44 +49,55 @@ Pedestrian::Pedestrian(PicoGTA *city, int index, const char *personName, Vector 
                                : ASSETS_FOLDER "/man.sprite3d";
     const char *uvPath = nullptr;
     const char *texturePath = nullptr;
-    const int outfitIndex = isWoman ? (index / 2) % 3 : ((index - 1) / 2) % 4;
-    switch (outfitIndex)
+    const bool isCop = (index == 6 || index == 7);
+    const int outfitIndex = isCop ? 0 : (isWoman ? (index / 2) % 3 : ((index - 1) / 2) % 4);
+    if (isCop)
     {
-    case 0:
         uvPath = isWoman
-                     ? ASSETS_FOLDER "/woman-summer.uv"
-                     : ASSETS_FOLDER "/man-original.uv";
+                     ? ASSETS_FOLDER "/woman-cop.uv"
+                     : ASSETS_FOLDER "/man-cop.uv";
         texturePath = isWoman
-                          ? ASSETS_FOLDER "/woman-summer.rgb565"
-                          : ASSETS_FOLDER "/man-original.rgb565";
-        break;
-    case 1:
-        uvPath = isWoman
-                     ? ASSETS_FOLDER "/woman-night.uv"
-                     : ASSETS_FOLDER "/man-summer.uv";
-        texturePath = isWoman
-                          ? ASSETS_FOLDER "/woman-night.rgb565"
-                          : ASSETS_FOLDER "/man-summer.rgb565";
-        break;
-    case 2:
-        uvPath = isWoman
-                     ? ASSETS_FOLDER "/woman-sport.uv"
-                     : ASSETS_FOLDER "/man-night.uv";
-        texturePath = isWoman
-                          ? ASSETS_FOLDER "/woman-sport.rgb565"
-                          : ASSETS_FOLDER "/man-night.rgb565";
-        break;
-    case 3:
-        uvPath = ASSETS_FOLDER "/man-sport.uv";
-        texturePath = ASSETS_FOLDER "/man-sport.rgb565";
-        break;
+                          ? ASSETS_FOLDER "/woman-cop.rgb565"
+                          : ASSETS_FOLDER "/man-cop.rgb565";
     }
+    else
+        switch (outfitIndex)
+        {
+        case 0:
+            uvPath = isWoman
+                         ? ASSETS_FOLDER "/woman-summer.uv"
+                         : ASSETS_FOLDER "/man-original.uv";
+            texturePath = isWoman
+                              ? ASSETS_FOLDER "/woman-summer.rgb565"
+                              : ASSETS_FOLDER "/man-original.rgb565";
+            break;
+        case 1:
+            uvPath = isWoman
+                         ? ASSETS_FOLDER "/woman-night.uv"
+                         : ASSETS_FOLDER "/man-summer.uv";
+            texturePath = isWoman
+                              ? ASSETS_FOLDER "/woman-night.rgb565"
+                              : ASSETS_FOLDER "/man-summer.rgb565";
+            break;
+        case 2:
+            uvPath = isWoman
+                         ? ASSETS_FOLDER "/woman-sport.uv"
+                         : ASSETS_FOLDER "/man-night.uv";
+            texturePath = isWoman
+                              ? ASSETS_FOLDER "/woman-sport.rgb565"
+                              : ASSETS_FOLDER "/man-night.rgb565";
+            break;
+        case 3:
+            uvPath = ASSETS_FOLDER "/man-sport.uv";
+            texturePath = ASSETS_FOLDER "/man-sport.rgb565";
+            break;
+        }
 
     const int slot = isWoman ? 0 : 1;
-    outfit_id = isWoman ? outfitIndex : 3 + outfitIndex;
-    Sprite3D *unit = unitModels[slot];
-    Sprite3D *model = sharedModels[slot];
-    Sprite3D *texture = outfitTextures[outfit_id];
+    outfit_id = isCop ? (isWoman ? 7 : 8) : (isWoman ? outfitIndex : 3 + outfitIndex);
+    Sprite3D *unit = city->pedestrianUnitModels[slot];
+    Sprite3D *model = city->pedestrianSharedModels[slot];
+    Sprite3D *texture = city->pedestrianOutfitTextures[outfit_id];
     if (!model)
     {
         unit = ENGINE_MEM_NEW Sprite3D();
@@ -114,7 +118,7 @@ Pedestrian::Pedestrian(PicoGTA *city, int index, const char *personName, Vector 
         if (!texture || !texture->fromTexturePath(texturePath, 128, 64))
         {
             ENGINE_MEM_DELETE texture;
-            if (!sharedModels[slot])
+            if (!city->pedestrianSharedModels[slot])
             {
                 ENGINE_MEM_DELETE unit;
                 ENGINE_MEM_DELETE model;
@@ -123,52 +127,53 @@ Pedestrian::Pedestrian(PicoGTA *city, int index, const char *personName, Vector 
             return;
         }
     }
-    unitModels[slot] = unit;
-    sharedModels[slot] = model;
-    outfitTextures[outfit_id] = texture;
+    city->pedestrianUnitModels[slot] = unit;
+    city->pedestrianSharedModels[slot] = model;
+    city->pedestrianOutfitTextures[outfit_id] = texture;
     sprite_3d = model;
     unit_model = unit;
     outfit_texture = texture;
-    modelUsers[slot]++;
-    outfitUsers[outfit_id]++;
+    city->pedestrianModelUsers[slot]++;
+    city->pedestrianOutfitUsers[outfit_id]++;
     leg_dirty = true;
     sprite_3d_type = SPRITE_3D_CUSTOM;
     aabb_dirty = true;
 }
 
-Pedestrian::~Pedestrian()
+PicoGTAPedestrian::~PicoGTAPedestrian()
 {
     if (!sprite_3d)
         return;
     sprite_3d = nullptr;
     sprite_3d_type = SPRITE_3D_NONE;
-    if (--outfitUsers[outfit_id] == 0)
+    if (--city->pedestrianOutfitUsers[outfit_id] == 0)
     {
-        ENGINE_MEM_DELETE outfitTextures[outfit_id];
-        outfitTextures[outfit_id] = nullptr;
+        ENGINE_MEM_DELETE city->pedestrianOutfitTextures[outfit_id];
+        city->pedestrianOutfitTextures[outfit_id] = nullptr;
     }
     const int slot = is_woman ? 0 : 1;
-    if (--modelUsers[slot] == 0)
+    if (--city->pedestrianModelUsers[slot] == 0)
     {
-        ENGINE_MEM_DELETE sharedModels[slot];
-        ENGINE_MEM_DELETE unitModels[slot];
-        sharedModels[slot] = nullptr;
-        unitModels[slot] = nullptr;
-        poseOwners[slot] = nullptr;
+        ENGINE_MEM_DELETE city->pedestrianSharedModels[slot];
+        ENGINE_MEM_DELETE city->pedestrianUnitModels[slot];
+        city->pedestrianSharedModels[slot] = nullptr;
+        city->pedestrianUnitModels[slot] = nullptr;
+        city->pedestrianPoseOwners[slot] = nullptr;
     }
 }
 
-void Pedestrian::render(Draw *draw, Game *game)
+void PicoGTAPedestrian::render(Draw *draw, Game *game)
 {
     if (city)
         city->drawSupportingHill(*this, draw, game);
     Entity::render(draw, game);
 }
 
-void Pedestrian::update(Game *game)
+void PicoGTAPedestrian::update(Game *game)
 {
     (void)game;
-    collision_reversed = false;
+    if (collisionCooldown > 0)
+        --collisionCooldown;
     if (city)
         city->updatePerson(this);
 
@@ -214,7 +219,7 @@ void Pedestrian::update(Game *game)
 }
 
 // Bind shared model, pose it
-void Pedestrian::update3DSpritePosition()
+void PicoGTAPedestrian::update3DSpritePosition()
 {
     if (!sprite_3d)
         return;
@@ -222,9 +227,9 @@ void Pedestrian::update3DSpritePosition()
     sprite_3d->setRotation(sprite_rotation);
     sprite_3d->shareTexture(outfit_texture);
     const int slot = is_woman ? 0 : 1;
-    if (!pose_stale && poseOwners[slot] == this)
+    if (!pose_stale && city->pedestrianPoseOwners[slot] == this)
         return;
-    poseOwners[slot] = this;
+    city->pedestrianPoseOwners[slot] = this;
     pose_stale = false;
     const Sprite3D *unit = unit_model;
     const bool walking = pose_walking;
@@ -313,16 +318,16 @@ void Pedestrian::update3DSpritePosition()
     }
 }
 
-void Pedestrian::keepOnSidewalk()
+void PicoGTAPedestrian::keepOnSidewalk()
 {
     cancelSidestep();
-    if (!collision_reversed)
-    {
-        direction.x = -direction.x;
-        direction.z = -direction.z;
-        collision_reversed = true;
-        set3DSpriteRotation(sprite_rotation + 3.14159265358979323846f);
-    }
+    // Cooldown stops ping-pong.
+    if (collisionCooldown > 0)
+        return;
+    collisionCooldown = 30;
+    direction.x = -direction.x;
+    direction.z = -direction.z;
+    set3DSpriteRotation(sprite_rotation + 3.14159265358979323846f);
 
     float sidewalkX = position.x;
     float sidewalkZ = position.y;
@@ -331,11 +336,11 @@ void Pedestrian::keepOnSidewalk()
     {
         float nearestLane = sidewalkX;
         float nearestDistance = 999.0f;
-        const int centerLine = static_cast<int>(floorf(sidewalkX / Landscape::ROAD_SPACING + 0.5f));
+        const int centerLine = static_cast<int>(floorf(sidewalkX / PicoGTALandscape::ROAD_SPACING + 0.5f));
         for (int line = centerLine - 1; line <= centerLine + 1; ++line)
         {
-            const float laneWest = line * Landscape::ROAD_SPACING - Landscape::SIDEWALK_OFFSET;
-            const float laneEast = line * Landscape::ROAD_SPACING + Landscape::SIDEWALK_OFFSET;
+            const float laneWest = line * PicoGTALandscape::ROAD_SPACING - PicoGTALandscape::SIDEWALK_OFFSET;
+            const float laneEast = line * PicoGTALandscape::ROAD_SPACING + PicoGTALandscape::SIDEWALK_OFFSET;
             if (fabsf(sidewalkX - laneWest) < nearestDistance)
             {
                 nearestDistance = fabsf(sidewalkX - laneWest);
@@ -353,11 +358,11 @@ void Pedestrian::keepOnSidewalk()
     {
         float nearestLane = sidewalkZ;
         float nearestDistance = 999.0f;
-        const int centerLine = static_cast<int>(floorf(sidewalkZ / Landscape::ROAD_SPACING + 0.5f));
+        const int centerLine = static_cast<int>(floorf(sidewalkZ / PicoGTALandscape::ROAD_SPACING + 0.5f));
         for (int line = centerLine - 1; line <= centerLine + 1; ++line)
         {
-            const float laneNorth = line * Landscape::ROAD_SPACING - Landscape::SIDEWALK_OFFSET;
-            const float laneSouth = line * Landscape::ROAD_SPACING + Landscape::SIDEWALK_OFFSET;
+            const float laneNorth = line * PicoGTALandscape::ROAD_SPACING - PicoGTALandscape::SIDEWALK_OFFSET;
+            const float laneSouth = line * PicoGTALandscape::ROAD_SPACING + PicoGTALandscape::SIDEWALK_OFFSET;
             if (fabsf(sidewalkZ - laneNorth) < nearestDistance)
             {
                 nearestDistance = fabsf(sidewalkZ - laneNorth);
@@ -378,20 +383,20 @@ void Pedestrian::keepOnSidewalk()
     float targetZ = end_position.y;
     if (fabsf(direction.z) >= fabsf(direction.x))
     {
-        targetZ = sidewalkZ + direction.z * Landscape::ROAD_SPACING;
-        if (targetZ > Landscape::WORLD_HALF - 4.0f)
-            targetZ = Landscape::WORLD_HALF - 4.0f;
-        if (targetZ < -Landscape::WORLD_HALF + 4.0f)
-            targetZ = -Landscape::WORLD_HALF + 4.0f;
+        targetZ = sidewalkZ + direction.z * PicoGTALandscape::ROAD_SPACING;
+        if (targetZ > PicoGTALandscape::WORLD_HALF - 4.0f)
+            targetZ = PicoGTALandscape::WORLD_HALF - 4.0f;
+        if (targetZ < -PicoGTALandscape::WORLD_HALF + 4.0f)
+            targetZ = -PicoGTALandscape::WORLD_HALF + 4.0f;
         targetX = sidewalkX;
     }
     else
     {
-        targetX = sidewalkX + direction.x * Landscape::ROAD_SPACING;
-        if (targetX > Landscape::WORLD_HALF - 4.0f)
-            targetX = Landscape::WORLD_HALF - 4.0f;
-        if (targetX < -Landscape::WORLD_HALF + 4.0f)
-            targetX = -Landscape::WORLD_HALF + 4.0f;
+        targetX = sidewalkX + direction.x * PicoGTALandscape::ROAD_SPACING;
+        if (targetX > PicoGTALandscape::WORLD_HALF - 4.0f)
+            targetX = PicoGTALandscape::WORLD_HALF - 4.0f;
+        if (targetX < -PicoGTALandscape::WORLD_HALF + 4.0f)
+            targetX = -PicoGTALandscape::WORLD_HALF + 4.0f;
         targetZ = sidewalkZ;
     }
 
@@ -401,10 +406,12 @@ void Pedestrian::keepOnSidewalk()
     aabb_dirty = true;
 }
 
-void Pedestrian::collision(Entity *other, Game *game)
+void PicoGTAPedestrian::collision(Entity *other, Game *game)
 {
     (void)game;
     if (!other)
+        return;
+    if (!other->is_visible)
         return;
     if (other->type == ENTITY_NPC)
     {
@@ -413,14 +420,14 @@ void Pedestrian::collision(Entity *other, Game *game)
         const float ahead =
             (other->position.x - position.x) * direction.x +
             (other->position.y - position.y) * direction.z;
-        if (sameDirection <= 0.5f || ahead > 0.0f)
+        if (sameDirection <= 0.5f || ahead <= 0.0f)
             startSidestep();
         return;
     }
     keepOnSidewalk();
 }
 
-void Pedestrian::setDirection(float x, float z)
+void PicoGTAPedestrian::setDirection(float x, float z)
 {
     direction.x = x;
     direction.z = z;

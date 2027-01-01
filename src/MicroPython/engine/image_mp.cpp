@@ -29,10 +29,9 @@ mp_obj_t image_mp_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
     self->size_obj = MP_OBJ_NULL;
 
     // Extract constructor arguments (handles Python subclass wrappers)
-    mp_obj_t native_size = mp_obj_cast_to_native_base(args[0], MP_OBJ_FROM_PTR(&vector_mp_type));
-    if (native_size == MP_OBJ_NULL)
+    vector_mp_obj_t *size_vec = static_cast<vector_mp_obj_t *>(vector_mp_get(args[0]));
+    if (!size_vec)
         mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for size"));
-    vector_mp_obj_t *size_vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_size));
     Vector size(size_vec->x, size_vec->y, size_vec->z, size_vec->integer);
     self->size_obj = vector_mp_init(size_vec->x, size_vec->y, size_vec->z, size_vec->integer);
     bool is_8bit = mp_obj_is_true(args[1]);
@@ -72,35 +71,39 @@ mp_obj_t image_mp_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
     Image *ctx = nullptr;
     if (has_psram_address && has_psram_mask_address)
     {
-        ctx = new Image(size, (uint32_t)mp_obj_get_int(args[5]), (uint32_t)mp_obj_get_int(args[6]));
+        ctx = ENGINE_MEM_NEW Image(size, (uint32_t)mp_obj_get_int(args[5]), (uint32_t)mp_obj_get_int(args[6]));
     }
     else if (has_psram_address)
     {
-        ctx = new Image(size, is_8bit, (uint32_t)mp_obj_get_int(args[5]));
+        ctx = ENGINE_MEM_NEW Image(size, is_8bit, (uint32_t)mp_obj_get_int(args[5]));
     }
     else
     {
-        ctx = new Image(size, is_8bit);
+        ctx = ENGINE_MEM_NEW Image(size, is_8bit);
     }
 
     if (!has_psram_address && has_data && !ctx->setData(data_info.buf, data_info.len))
     {
-        delete ctx;
+        ENGINE_MEM_DELETE ctx;
+        ctx = nullptr;
         mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("unable to copy image pixels"));
     }
     if (!has_psram_address && path[0] != '\0' && !ctx->setPath(path))
     {
-        delete ctx;
+        ENGINE_MEM_DELETE ctx;
+        ctx = nullptr;
         mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("unable to copy image path"));
     }
     if (!has_psram_mask_address && has_mask && !ctx->setMask(static_cast<const uint8_t *>(mask_info.buf), mask_info.len))
     {
-        delete ctx;
+        ENGINE_MEM_DELETE ctx;
+        ctx = nullptr;
         mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("unable to copy image mask"));
     }
 
     self->context = ctx;
     self->freed = false;
+    self->owned = true;
     return MP_OBJ_FROM_PTR(self);
 }
 
@@ -109,13 +112,13 @@ mp_obj_t image_mp_del(mp_obj_t self_in)
     image_mp_obj_t *self = static_cast<image_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
     if (!self)
         return mp_const_none;
-    if (self->freed)
-    {
-        return mp_const_none;
-    }
     Image *ctx = image_get_context(self);
     if (ctx)
-        delete ctx;
+    {
+        if (self->owned)
+            ENGINE_MEM_DELETE ctx;
+        ctx = nullptr;
+    }
     self->context = nullptr;
     self->freed = true;
     self->size_obj = MP_OBJ_NULL;
@@ -126,10 +129,6 @@ static MP_DEFINE_CONST_FUN_OBJ_1(image_mp_del_obj, image_mp_del);
 void image_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination)
 {
     image_mp_obj_t *self = static_cast<image_mp_obj_t *>(MP_OBJ_TO_PTR(self_in));
-    if (self->freed)
-    {
-        return;
-    }
     if (destination[0] == MP_OBJ_NULL)
     {
         // Load attributes
@@ -141,6 +140,10 @@ void image_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destination)
         {
             destination[0] = MP_OBJ_FROM_PTR(&image_mp_del_obj);
             destination[1] = self_in;
+        }
+        else
+        {
+            destination[1] = MP_OBJ_SENTINEL; // not found here; fall through to locals_dict
         }
     }
     else if (destination[1] != MP_OBJ_NULL)
@@ -164,10 +167,9 @@ mp_obj_t image_mp_set_size(mp_obj_t self_in, mp_obj_t size_obj)
     Image *ctx = image_get_context(self);
     if (ctx->hasMask())
         mp_raise_ValueError(MP_ERROR_TEXT("masked image size is fixed"));
-    mp_obj_t native_vec = mp_obj_cast_to_native_base(size_obj, MP_OBJ_FROM_PTR(&vector_mp_type));
-    if (native_vec == MP_OBJ_NULL)
-        mp_raise_TypeError(MP_ERROR_TEXT("expected Vector"));
-    vector_mp_obj_t *size_vec = static_cast<vector_mp_obj_t *>(MP_OBJ_TO_PTR(native_vec));
+    vector_mp_obj_t *size_vec = static_cast<vector_mp_obj_t *>(vector_mp_get(size_obj));
+    if (!size_vec)
+        mp_raise_TypeError(MP_ERROR_TEXT("expected Vector for size"));
     ctx->size.x = size_vec->x;
     ctx->size.y = size_vec->y;
     ctx->size.z = size_vec->z;
@@ -177,7 +179,36 @@ mp_obj_t image_mp_set_size(mp_obj_t self_in, mp_obj_t size_obj)
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(image_mp_set_size_obj, image_mp_set_size);
 
+mp_obj_t image_mp_open_storage(size_t n_args, const mp_obj_t *args)
+{
+#ifndef ENGINE_ALLOW_STORAGE_SPRITES
+    void(n_args);
+    void(args);
+    return mp_const_false; // Storage sprites not allowed
+#else
+    image_mp_obj_t *self = static_cast<image_mp_obj_t *>(MP_OBJ_TO_PTR(args[0]));
+    const char *path = mp_obj_str_get_str(args[1]);
+    size_t buffer_size = 2048;
+    void *buffer = nullptr;
+    if (n_args > 2)
+    {
+        buffer_size = mp_obj_get_int(args[2]);
+    }
+    if (n_args > 3)
+    {
+        mp_buffer_info_t bufinfo;
+        mp_get_buffer_raise(args[3], &bufinfo, MP_BUFFER_READ);
+        buffer = bufinfo.buf;
+        buffer_size = bufinfo.len;
+    }
+    Image *ctx = image_get_context(self);
+    return ctx->openStorage(path, buffer_size, buffer) ? mp_const_true : mp_const_false;
+#endif
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(image_mp_open_storage_obj, 2, 4, image_mp_open_storage);
+
 static const mp_rom_map_elem_t image_mp_locals_dict_table[] = {
+    {MP_ROM_QSTR(MP_QSTR_open_storage), MP_ROM_PTR(&image_mp_open_storage_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_size), MP_ROM_PTR(&image_mp_set_size_obj)},
 };
 static MP_DEFINE_CONST_DICT(image_mp_locals_dict, image_mp_locals_dict_table);

@@ -7,7 +7,9 @@
 #include <string.h>
 #include <stdbool.h>
 #include "touch.h"
+#include "esp_timer.h"
 
+#include "../buttons/buttons.h"
 #include "../../../log/log_mp.h"
 
 #ifndef STATIC
@@ -120,11 +122,16 @@ STATIC void touch_mp_attr(mp_obj_t self_in, qstr attribute, mp_obj_t *destinatio
         else if (attribute == MP_QSTR_read)
         {
             destination[0] = MP_OBJ_FROM_PTR(&touch_mp_read_obj);
-            destination[1] = self_in;   // binds it as touch.read() rather than Touch.read(touch)
+            destination[1] = self_in; // binds it as touch.read() rather than Touch.read(touch)
         }
         else if (attribute == MP_QSTR___del__)
         {
             destination[0] = MP_OBJ_FROM_PTR(&touch_mp_del_obj);
+            destination[1] = self_in;
+        }
+        else
+        {
+            destination[1] = MP_OBJ_SENTINEL;
         }
     }
     else if (destination[1] != MP_OBJ_NULL)
@@ -191,6 +198,7 @@ MP_REGISTER_MODULE(MP_QSTR_touch, touch_user_cmodule);
 static bool touch_input_pressed = false;
 static uint16_t touch_input_last_x = 0;
 static uint16_t touch_input_last_y = 0;
+static int64_t touch_input_last_fire_us = 0;
 
 static int touch_input_map_point(uint16_t x, uint16_t y)
 {
@@ -236,6 +244,7 @@ static int touch_input_map_point(uint16_t x, uint16_t y)
 bool touch_input_init(void)
 {
     touch_input_pressed = false;
+    gpio_buttons_init();
     return touch_init();
 }
 
@@ -244,11 +253,22 @@ void touch_input_deinit(void)
     touch_input_pressed = false;
     touch_input_last_x = 0;
     touch_input_last_y = 0;
+    gpio_buttons_deinit();
     touch_deinit();
 }
 
 int touch_input_read(void)
 {
+    bool has_key = false;
+    uint8_t key = 0;
+
+    gpio_buttons_key_available(&has_key);
+    if (has_key)
+    {
+        gpio_buttons_read_key(&key, &has_key);
+        return key;
+    }
+
     if (!touch_read())
     {
         touch_input_pressed = false;
@@ -264,11 +284,18 @@ int touch_input_read(void)
         return -1;
     }
 
+    // 100 ms hold repeat
     if (touch_input_pressed)
     {
-        return -1;
+        if (esp_timer_get_time() - touch_input_last_fire_us < 100000)
+        {
+            return -1;
+        }
+        touch_input_last_fire_us = esp_timer_get_time();
+        return touch_input_map_point(point.x, point.y);
     }
     touch_input_pressed = true;
+    touch_input_last_fire_us = esp_timer_get_time();
     return touch_input_map_point(point.x, point.y);
 }
 

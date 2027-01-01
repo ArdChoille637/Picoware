@@ -2,7 +2,8 @@
 
 #include <string.h>
 
-#if defined(CROWPANEL_WATCH_2_01) || defined(PICOCALC_ESP32_P4)
+// Only boards with the C storage bridge provide storage_resolve_path.
+#if defined(ESP_PLATFORM) && defined(C_STORAGE_ENABLED)
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -13,6 +14,8 @@
 
 #if defined(PICOCALC_ESP32_P4)
 #include "../PicoCalc/sd/sdcard.h"
+#elif defined(WAVESHARE_2_06)
+#include "../Waveshare/ESP32S3-Touch-LCD-2.06/sd/sdcard.h"
 #endif
 
 #define C_IO_PATH_MAX 512
@@ -25,7 +28,7 @@ typedef struct
 
 static bool c_io_resolve_path(const char *path, char resolved[C_IO_PATH_MAX])
 {
-#if defined(PICOCALC_ESP32_P4)
+#if defined(PICOCALC_ESP32_P4) || defined(WAVESHARE_2_06)
     if (!sdcard_is_mounted() && sdcard_mount() != ESP_OK)
     {
         return false;
@@ -46,7 +49,7 @@ int fs_unload(void)
 
 int fs_mount(void)
 {
-#if defined(PICOCALC_ESP32_P4)
+#if defined(PICOCALC_ESP32_P4) || defined(WAVESHARE_2_06)
     return sdcard_is_mounted() || sdcard_mount() == ESP_OK ? LFS_ERR_OK : -1;
 #else
     return LFS_ERR_OK;
@@ -55,7 +58,7 @@ int fs_mount(void)
 
 int fs_unmount(void)
 {
-#if defined(PICOCALC_ESP32_P4)
+#if defined(PICOCALC_ESP32_P4) || defined(WAVESHARE_2_06)
     sdcard_unmount();
 #endif
     return LFS_ERR_OK;

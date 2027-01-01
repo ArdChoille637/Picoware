@@ -99,6 +99,9 @@ rm -rf "$micropython_dir"/modules/PicoGTA
 # remove input module if it exists
 rm -rf "$micropython_dir"/modules/input
 
+# remove micropython module if it exists
+rm -rf "$micropython_dir"/modules/micropython
+
 # Clean previous builds
 echo "Cleaning previous builds..."
 cd "$micropython_dir"
@@ -116,6 +119,7 @@ mkdir -p "$micropython_dir"/modules/PicoDuo
 # copy picoware modules file to micropython modules directory
 cp "$picoware_dir"/src/MicroPython/PicoDuo/picoware_modules.cmake "$micropython_dir"/modules/PicoDuo/picoware_modules.cmake
 cp -r "$picoware_dir"/src/MicroPython/PicoDuo/lcd "$micropython_dir"/modules/PicoDuo/lcd
+cp -r "$picoware_dir"/src/MicroPython/PicoDuo/uart_simple "$micropython_dir"/modules/PicoDuo/uart_simple
 
 # copy picoware_boards module
 cp -r "$picoware_dir"/src/MicroPython/picoware_boards "$micropython_dir"/modules/picoware_boards
@@ -194,6 +198,9 @@ cp -r "$picoware_dir"/src/MicroPython/PicoGTA "$micropython_dir"/modules/PicoGTA
 
 # copy input module
 cp -r "$picoware_dir"/src/MicroPython/input "$micropython_dir"/modules/input
+
+# remove micropython module if it exists
+rm -rf "$micropython_dir"/modules/micropython
 
 echo "Starting PicoDuo build process..."
 

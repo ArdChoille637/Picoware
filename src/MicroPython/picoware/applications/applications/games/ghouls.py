@@ -6,14 +6,7 @@ from picoware.system.decorator import (
     wifi_required,
     server_settings_required,
 )
-import ghouls
-
-
-class Ghouls(ghouls.Ghouls):
-    """Class for the Ghouls game"""
-
-    __slots__ = ("is_active",)
-
+from ghouls import Ghouls
 
 STATE_DOWNLOADING = const(0)
 STATE_PLAYING = const(1)
@@ -94,13 +87,16 @@ def __get_asset_list() -> list:
     ]
 
 
-def __init_ghouls() -> bool:
+def __init_ghouls(view_manager) -> bool:
     """Initialize the Ghouls game.
 
     Returns:
         bool: True on success.
     """
     global _ghouls
+
+    _ = view_manager.audio  # start audio subsystem
+    view_manager.low_power_mode_allowed = False
 
     # requires username, password, soundEnabled
     _ghouls = Ghouls(_username, _password, True)
@@ -151,8 +147,7 @@ def start(view_manager) -> bool:
 
     if __is_assets_loaded(view_manager):
         _state = STATE_PLAYING
-        view_manager.freq(True, 210000000)  # set to 210MHz
-        return __init_ghouls()
+        return __init_ghouls(view_manager)
 
     if view_manager.alert(
         "Ghouls requires downloading assets on first run. This may take up to 15 minutes... Continue?",
@@ -248,8 +243,7 @@ def run(view_manager) -> None:
                 _loading.stop()
                 _loading = None
             _state = STATE_PLAYING
-            view_manager.freq(True, 210000000)  # set to 210MHz
-            if not __init_ghouls():
+            if not __init_ghouls(view_manager):
                 view_manager.alert("Failed to initialize Ghouls", False)
                 view_manager.back()
 
@@ -260,8 +254,6 @@ def stop(view_manager) -> None:
     Args:
         view_manager (ViewManager): The view manager context.
     """
-    from gc import collect
-
     global _ghouls, _http, _loading, _asset_index, _state, _username, _password
 
     if _ghouls is not None:
@@ -282,6 +274,6 @@ def stop(view_manager) -> None:
     _username = None
     _password = None
 
-    view_manager.freq()  # set back to higher frequency
+    view_manager.low_power_mode_allowed = True
 
-    collect()
+    view_manager.collect()

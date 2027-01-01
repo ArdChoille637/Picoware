@@ -128,7 +128,7 @@ void Level::clear()
 }
 
 int Level::clipTexturedPolygon(TexturedVertex *&input, int input_count,
-                              TexturedVertex *&output, const Vector &normal, float offset)
+                               TexturedVertex *&output, const Vector &normal, float offset)
 {
     float distances[ENGINE_MAX_PROJECTION_VERTICES];
     int inside = 0;
@@ -190,6 +190,8 @@ Entity **Level::collision_list(Entity *entity, int &count) const
     }
 
     Entity **result = ENGINE_MEM_NEW Entity *[entity_count];
+    if (!result)
+        return nullptr;
     for (int i = 0; i < entity_count; i++)
     {
         if (entities[i] != nullptr &&
@@ -383,10 +385,13 @@ void Level::entity_add(Entity *entity)
         return;
     }
 
-    // Allocate a new array with size one greater than the current count
+    // Reserve both buffers before mutating state
+    int *newRenderOrder = (int *)ENGINE_MEM_MALLOC((entity_count + 1) * sizeof(int));
     Entity **newEntities = ENGINE_MEM_NEW Entity * [entity_count + 1];
-    if (!newEntities)
+    if (!newEntities || !newRenderOrder)
     {
+        ENGINE_MEM_FREE(newRenderOrder);
+        ENGINE_MEM_DELETE[] newEntities;
         ENGINE_LOG_INFO("Level::entity_add failed to allocate memory for new entity array\n");
         return;
     }
@@ -401,12 +406,10 @@ void Level::entity_add(Entity *entity)
     // Delete the old array
     ENGINE_MEM_DELETE[] entities;
     entities = newEntities;
+    ENGINE_MEM_FREE(renderOrder);
+    renderOrder = newRenderOrder;
     entity_count++;
     cam_last_valid = false;
-
-    // Grow the depth-sort scratch buffer to match
-    ENGINE_MEM_FREE(renderOrder);
-    renderOrder = (int *)ENGINE_MEM_MALLOC(entity_count * sizeof(int));
 
     // Start the new entity
     entity->start(this->gameRef);
@@ -451,25 +454,19 @@ void Level::entity_remove(Entity *entity)
         ENGINE_MEM_DELETE entities[remove_index];
     }
 
-    // Allocate a new array with one fewer slot (if any remain)
-    Entity **newEntities = (entity_count - 1 > 0) ? ENGINE_MEM_NEW Entity * [entity_count - 1] : nullptr;
-    // Copy over all pointers except the removed one
-    for (int i = 0, j = 0; i < entity_count; i++)
+    // Compact in place; the array keeps its capacity so removal cannot fail
+    for (int i = remove_index; i + 1 < entity_count; i++)
     {
-        if (i == remove_index)
-            continue;
-        newEntities[j++] = entities[i];
+        entities[i] = entities[i + 1];
     }
-
-    // Free the old array and update state
-    ENGINE_MEM_DELETE[] entities;
-    entities = newEntities;
+    entities[entity_count - 1] = nullptr;
     entity_count--;
     cam_last_valid = false;
+}
 
-    // Shrink the depth-sort scratch buffer to match
-    ENGINE_MEM_FREE(renderOrder);
-    renderOrder = entity_count > 0 ? (int *)ENGINE_MEM_MALLOC(entity_count * sizeof(int)) : nullptr;
+Draw *Level::getDraw() const
+{
+    return gameRef ? gameRef->getDraw() : nullptr;
 }
 
 Entity *Level::getEntity(int index) const
@@ -680,10 +677,12 @@ Vector Level::projectTexturedVertex(const Vector &vertex, const Vector &screen)
 // Render all active entities
 void Level::render(Game *game, bool clamp)
 {
+    Draw *draw = game->getDraw();
+
     // clear the screen and render the entities
     if (clearAllowed)
     {
-        game->draw->fillScreen(game->bg_color);
+        draw->fillScreen(game->bg_color);
     }
 
     Camera *gameCamera = game->getCamera();
@@ -790,7 +789,7 @@ void Level::render(Game *game, bool clamp)
         }
     }
 
-    const Vector screenSize = game->draw->getDisplaySize();
+    const Vector screenSize = draw->getDisplaySize();
     const bool drawShadow = shadowColor != 0 && lightDirection.y > 0.01f;
     Camera entityCamera = *gameCamera;
     if (gameCamera->perspective == CAMERA_FIRST_PERSON && player != nullptr)
@@ -813,8 +812,8 @@ void Level::render(Game *game, bool clamp)
         if (!ent->billboard && ent->type != ENTITY_3D_SPRITE && !isOnScreen(ent, entityCamera, screenSize, game->pos))
             continue;
 
-        scenery.drawBefore(ent->position, game->draw, game);
-        ent->render(game->draw, game);
+        scenery.drawBefore(ent->position, draw, game);
+        ent->render(draw, game);
         if (ent->billboard)
         {
             const float facing = atan2f(entityCamera.position.y - ent->position.y, entityCamera.position.x - ent->position.x) - atan2f(ent->direction.y, ent->direction.x);
@@ -825,13 +824,13 @@ void Level::render(Game *game, bool clamp)
                 uint16_t bw, bh;
                 if (projectBillboard(entityCamera, ent->position, ent->billboard_world_height, bx, by, bw, bh))
                 {
-                    img->renderMasked(game->draw, bx, by, bw, bh);
+                    img->renderMasked(draw, bx, by, bw, bh);
                 }
             }
             continue;
         }
         if (ent->sprite != nullptr)
-            ent->sprite->render(game->draw, ent->position.x - game->pos.x,
+            ent->sprite->render(draw, ent->position.x - game->pos.x,
                                 ent->position.y - game->pos.y);
         if (!ent->has3DSprite())
             continue;
@@ -839,24 +838,24 @@ void Level::render(Game *game, bool clamp)
         if (gameCamera->perspective == CAMERA_FIRST_PERSON)
         {
             if (ent->is_player)
-                render3DSprite(ent->sprite_3d, game->draw, ent->position, ent->direction,
+                render3DSprite(ent->sprite_3d, draw, ent->position, ent->direction,
                                gameCamera->height, clamp, drawShadow);
             else if (player != nullptr)
-                render3DSprite(ent->sprite_3d, game->draw, player->position, player->direction,
+                render3DSprite(ent->sprite_3d, draw, player->position, player->direction,
                                gameCamera->height, clamp, drawShadow);
         }
         else if (gameCamera->perspective == CAMERA_THIRD_PERSON)
         {
-            render3DSprite(ent->sprite_3d, game->draw, gameCamera->position, gameCamera->direction,
+            render3DSprite(ent->sprite_3d, draw, gameCamera->position, gameCamera->direction,
                            gameCamera->height, clamp, drawShadow);
         }
     }
-    scenery.finish(game->draw, game);
+    scenery.finish(draw, game);
 
     if (clearAllowed)
     {
         // send newly drawn pixels to the display
-        game->draw->swap();
+        draw->swap();
     }
 }
 
@@ -1289,7 +1288,7 @@ bool Level::projectBillboard(const Camera &cam, const Vector &epos, float world_
     if (!(camera_z > 0.1f && camera_z <= 60.0f))
         return false;
 
-    const Vector screenSize = gameRef->draw->getDisplaySize();
+    const Vector screenSize = gameRef->getDraw()->getDisplaySize();
     const float scale = screenSize.y / camera_z;
     const float sx = camera_x * scale + screenSize.x * 0.5f;
     const float feet = cam.height * scale + screenSize.y * 0.5f;
